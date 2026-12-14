@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 	a := testApp(t, "traces")
 	rec := map[string]any{
 		"trace.id": traceID, "span.id": "000000000000a001",
-		"span.status_code": "error", "endpoint.name": "GET https://synthetic-user:private-password@example.invalid/checkout?token=private-token#private-fragment",
+		"span.status_code": "error", "endpoint.name": "GET https://synthetic-user:private-password@example.invalid/reset/private-path?token=private-token#private-fragment",
 		"service.name": "checkout", "start_time": "2026-07-06T16:17:56Z",
 		"content": "never include this log body",
 	}
@@ -74,7 +75,7 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 	press(a, key("I"))
 	list := overlayAs[*investigationPicker](t, a)
 	for _, want := range []string{
-		traceID, "000000000000a001", "GET /checkout", "checkout",
+		traceID, "000000000000a001", "checkout",
 		"span", `Span status: "error"`, "untrusted data",
 	} {
 		if !strings.Contains(list.prompt, want) {
@@ -107,7 +108,7 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 		t.Fatal("prompt preview does not identify the action and disclosure")
 	}
 	press(a, key("o"))
-	if len(opened) != 1 || a.overlay != nil {
+	if len(opened) != 1 || a.overlay != nil || a.status != "requested Claude Code" {
 		t.Fatal("explicit Claude action did not open exactly once and close the overlay")
 	}
 	u, err := url.Parse(opened[0])
@@ -118,6 +119,87 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 	press(a, key("O"))
 	if len(opened) != 2 || opened[1] != opened[0] || a.overlay != nil {
 		t.Fatal("uppercase O did not dispatch the same Claude URL from the preview")
+	}
+}
+
+func TestInvestigationTraceOmitsRawOperation(t *testing.T) {
+	const traceID = "0000000000000000000000000000a002"
+	const spanID = "000000000000a001"
+	for _, tt := range []struct{ field, operation string }{
+		{"endpoint.name", "GET https://example.invalid/reset/test-secret-path"},
+		{"span.name", "GET /reset/test-secret-path"},
+		{"endpoint.name", "GET https%3A%2F%2Fexample.invalid%2Freset%3Fkey%3Dtest-secret-token"},
+		{"span.name", "https%3A%2F%2Ftest-secret-user%40example.invalid%2Freset"},
+	} {
+		a := testApp(t, "traces")
+		seedRows(t, a, []map[string]any{{"trace.id": traceID, "span.id": spanID, tt.field: tt.operation}})
+		prompt := assertInvestigation(t, a, traceID, spanID)
+		if strings.Contains(prompt, "test-secret") || strings.Contains(prompt, "Operation:") {
+			t.Fatalf("trace prompt exported arbitrary %s: %s", tt.field, prompt)
+		}
+	}
+}
+
+func TestInvestigationClaudeRequestFailureKeepsCopyFallback(t *testing.T) {
+	a := testApp(t, "logs")
+	seedRows(t, a, []map[string]any{{"timestamp": "2026-07-06T16:17:56Z"}})
+	prompt := assertInvestigation(t, a, "logs")
+	p := overlayAs[*investigationPicker](t, a)
+	var requested, copied string
+	a.opts.OpenURL = func(u string) error {
+		requested = u
+		return errors.New("launcher unavailable")
+	}
+	p.copyPrompt = func(s string) { copied = s }
+	press(a, key("o"))
+	if !strings.HasPrefix(requested, "claude-cli://open?") || a.overlay != p ||
+		!a.statusErr || a.status != "could not request Claude Code; press y to copy" {
+		t.Fatal("failed launcher request was not surfaced with the copy fallback")
+	}
+	press(a, key("y"))
+	if copied != prompt || a.overlay != nil {
+		t.Fatal("copy fallback did not send the reviewed prompt")
+	}
+}
+
+func TestInvestigationShortTerminalReview(t *testing.T) {
+	a := testApp(t, "query")
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	v := a.top().(*queryView)
+	v.editor.SetValue("fetch logs\n" + strings.Repeat("// test filler\n", 16) + "// test-tail-marker")
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}, Alt: true})
+	p := overlayAs[*investigationPicker](t, a)
+	frame := func() string { return ansi.Strip(a.View()) }
+	if s := frame(); !strings.Contains(s, "Metadata only (default)") ||
+		!strings.Contains(strings.Join(strings.Fields(s), " "), "DQL is not redacted. Remove secrets") ||
+		strings.Contains(s, "test-tail-marker") {
+		t.Fatalf("wrong default disclosure or content at height 10:\n%s", s)
+	}
+	press(a, key("d"))
+	start := frame()
+	if !strings.Contains(start, "Verbatim DQL included") || strings.Contains(start, "test-tail-marker") {
+		t.Fatalf("wrong opt-in disclosure or content at height 10:\n%s", start)
+	}
+	press(a, key("G"))
+	last := frame()
+	if !strings.Contains(last, "test-tail-marker") {
+		t.Fatalf("end of opt-in prompt clipped at height 10:\n%s", last)
+	}
+	press(a, key("g"))
+	if frame() != start {
+		t.Fatal("could not scroll back to the start")
+	}
+	p.copyPrompt = func(string) { t.Error("prompt was copied when the terminal could not show it") }
+	a.opts.OpenURL = func(string) error {
+		t.Error("Claude Code was requested when the terminal could not show the prompt")
+		return nil
+	}
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 6})
+	for _, k := range []string{"y", "o"} {
+		press(a, key(k))
+	}
+	if !strings.Contains(frame(), "Resize to review or share the prompt") || a.overlay != p {
+		t.Fatalf("tiny terminal did not block sharing:\n%s", frame())
 	}
 }
 
@@ -380,6 +462,7 @@ func TestInvestigationUnavailableInWASM(t *testing.T) {
 
 func TestInvestigationQueryDraftAndResults(t *testing.T) {
 	a := testApp(t, "query")
+	deliver(a, a.applySegments([]SegmentOption{{UID: "test-current-segment", Name: "test segment"}}))
 	v := a.top().(*queryView)
 	const submitted = "fetch logs, from: now() - 7d | filter content == \"test-secret-submitted\"\n// test-comment-submitted"
 	const draft = "fetch spans, from: now() - 14d | filter span.name == \"test-secret-draft\"\n// test-comment-draft"
@@ -414,6 +497,9 @@ func TestInvestigationQueryDraftAndResults(t *testing.T) {
 					!strings.Contains(p.prompt, tt.name) || strings.Contains(p.prompt, "Time window (DQL from)") {
 					t.Fatalf("not a metadata-only preview: %s", p.prompt)
 				}
+				if got := strings.Contains(p.prompt, "test-current-segment"); got == tt.editing {
+					t.Fatal("segment scope must accompany submitted results only")
+				}
 				return p
 			}
 			open()
@@ -429,6 +515,9 @@ func TestInvestigationQueryDraftAndResults(t *testing.T) {
 						press(a, key("d"))
 						if !strings.HasSuffix(p.prompt, investigationDQLHeader+tt.dql) {
 							t.Fatalf("opt-in preview did not include the exact current query: %s", p.prompt)
+						}
+						if got := strings.Contains(p.prompt, "Recover the original Grail segment scope"); got == tt.editing {
+							t.Fatal("segment recovery instructions must accompany submitted results only")
 						}
 					}
 					press(a, key(action))

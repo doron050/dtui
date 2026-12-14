@@ -133,7 +133,10 @@ func (v *queryView) Investigation(time.Time) investigation {
 	if strings.TrimSpace(dql) == "" {
 		return investigation{}
 	}
-	return investigation{kind: kind, verbatimDQL: dql, queryNote: "Query text is withheld. Use the original query's timeframe, if any; no dtui window is applied."}
+	return investigation{
+		kind: kind, verbatimDQL: dql, noSegments: v.editing,
+		queryNote: "Query text is withheld. Use the original query's timeframe, if any; no dtui window is applied.",
+	}
 }
 
 func (v *detailView) Investigation(now time.Time) investigation {

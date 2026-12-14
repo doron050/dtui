@@ -297,12 +297,14 @@ pod → workload → namespace → the sibling workload that's actually broken.
 
 **External investigation (native terminal only).** The preview contains bounded identifiers and
 summary fields, the tenant host and dtctl context, and, where applicable, the
-time window, segment IDs, and scoped DQL. It does not attach credentials, full
-records, or log bodies. Generated table DQL is omitted if search, facet, or
+time window, segment IDs, and scoped DQL. It does not attach full records or
+log bodies. Generated table DQL is omitted if search, facet, or
 pattern literals could disclose record values. The DQL editor and results
 start with metadata only. Press `d` in the preview to explicitly include
 the verbatim query (including literals and comments), or press it again to
-exclude the query. Scroll to review the whole
+exclude the query. Verbatim text is not redacted and may contain credentials
+or log bodies. Remove secrets and pasted telemetry in the editor before
+sharing. Scroll to review the whole
 prompt before copying or opening. Claude Code's
 [`claude-cli://` handler](https://code.claude.com/docs/en/deep-links) must be
 registered on a desktop that can open external links; Claude Code prefills the
@@ -314,11 +316,12 @@ use a read-only dtctl context for follow-up queries.
 | Surface | Handoff and rationale |
 |---|---|
 | Davis Problems, including detail and evidence tabs | Start from the incident IDs, incident window, and affected entities instead of an individual evidence record. |
-| Traces and waterfall | Start from the trace ID, selected span summary, and trace time window. |
+| Traces and waterfall | Start from the trace and span IDs, service and status, and trace time window. Raw endpoint and span names are excluded. |
 | Logs (including raw reader and agent logs), log patterns, events, and business events | Share only correlation fields and time scope. Pattern rows share the match count, not example lines or pattern text. |
-| DQL editor and results | Share metadata by default. Opt in to including the draft or last submitted DQL, respectively. No result records or global timeframe are attached. |
+| DQL editor and results | Share metadata by default. Opt in to including the draft or last submitted DQL, respectively. No result records or global timeframe are attached. Unsubmitted drafts do not carry segment IDs. |
 | Service, host, process, Kubernetes, cloud, frontend, database, GenAI, and generic entity views | Entity identity anchors follow-up; entity pages can include the active tab's selection and scope. |
-| Smartscape and relations | Share the selected node and starting node where applicable. The type census has no selected entity and does not offer a handoff. |
+| Smartscape browser, walk, and relations | Share the selected node and starting node where applicable. The `:nav` overview itself does not offer a handoff. |
+| `:aws`, `:azure`, and `:entities` type censuses | Share the selected type as the starting point. |
 | RUM sessions, event rows, and timeline | Share session/trace identifiers and limited timing or type metadata, not user identifiers, page URLs, or event payloads. |
 | SLOs, metrics, and synthetic monitors/executions | Share SLO status and window, metric key and chart scope, or monitor/execution identifiers instead of configurations or full series. |
 | Vulnerabilities and vulnerability detail | Share IDs, title, and severity/status for defensive triage; no descriptions, entry-point records, or attack payloads. |

@@ -140,6 +140,7 @@ credential store. Details in [docs/design/tui.md](docs/design/tui.md) and the
 | `S` | Pick Grail filter segments |
 | `ctrl+q` | Show the generated DQL |
 | `I` / `:investigate` | In a native terminal, preview a handoff to Claude Code or copy the prompt for another agent |
+| `d` (investigation preview) | Toggle sharing unredacted DQL; remove secrets and pasted telemetry before sharing |
 | `?` | Full key reference |
 
 ## Install

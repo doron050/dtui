@@ -69,6 +69,7 @@ func (h *helpOverlay) View(width, height int) string {
 			{"ctrl+q", "reveal query — this view's DQL in the editor"},
 			{"o", "open in the Dynatrace UI — a picker appears when several targets apply"},
 			{"I / :investigate", "preview and share the current investigation (alt+i in the DQL editor)"},
+			{"d (handoff)", "toggle unredacted DQL in the investigation preview (metadata only by default)"},
 			{"y / c", "yank id / copy CLI command"},
 		}},
 		{"Global", []keyHint{
@@ -82,7 +83,7 @@ func (h *helpOverlay) View(width, height int) string {
 	for _, s := range sections {
 		b.WriteString("\n" + theme.Section(s.title) + "\n")
 		for _, h := range s.keys {
-			if !nativeInvestigation && h.Key == "I / :investigate" {
+			if !nativeInvestigation && (h.Key == "I / :investigate" || h.Key == "d (handoff)") {
 				continue
 			}
 			b.WriteString(fmt.Sprintf("  %s %s\n",

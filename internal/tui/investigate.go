@@ -144,11 +144,6 @@ func (i investigation) prompt(environment, context string) string {
 		field("Span ID", catalog.Str(i.span, "span.id"), 96)
 		field("Service", catalog.SpanService(i.span), 160)
 		field("Service entity ID", catalog.Str(i.span, "dt.smartscape.service"), 96)
-		operation := catalog.Str(i.span, "endpoint.name")
-		if operation == "" {
-			operation = catalog.Str(i.span, "span.name")
-		}
-		field("Operation", investigationOperation(operation), 160)
 		field("Span status", catalog.Str(i.span, "span.status_code"), 32)
 		if dql == "" && len(i.traceID) <= 96 {
 			dql = catalog.WaterfallQuery(i.traceID, i.window)
@@ -181,23 +176,6 @@ func (i investigation) prompt(environment, context string) string {
 	}
 	const omitted = "\nScoped DQL omitted; use the scope and identifiers above."
 	return investigationText(b.String(), investigationPromptLimit-len(omitted)) + omitted
-}
-
-func investigationOperation(operation string) string {
-	if n := strings.IndexAny(operation, "?#"); n >= 0 {
-		operation = operation[:n]
-	}
-	parts := strings.Fields(operation)
-	for j, part := range parts {
-		if strings.Contains(part, "://") || strings.HasPrefix(part, "//") {
-			u, err := url.Parse(part)
-			if err != nil || u.Host == "" {
-				return ""
-			}
-			parts[j] = u.EscapedPath()
-		}
-	}
-	return strings.TrimSpace(strings.Join(parts, " "))
 }
 
 func safeInvestigationDQL(dql string) bool {
@@ -247,6 +225,9 @@ type investigationPicker struct {
 }
 
 func (p *investigationPicker) Hints() []keyHint {
+	if p.layout(p.app.width, p.app.bodyHeight()).page < 1 {
+		return []keyHint{{"esc", "cancel"}}
+	}
 	hints := []keyHint{{"y", "copy prompt"}, {"o/O", "open in Claude Code"}}
 	if p.withDQL != "" {
 		hints = append(hints, keyHint{"d", "toggle verbatim DQL"})
@@ -255,9 +236,16 @@ func (p *investigationPicker) Hints() []keyHint {
 }
 
 func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
-	switch msg.String() {
-	case "esc":
+	key := msg.String()
+	if key == "esc" {
 		p.app.overlay = nil
+		return nil
+	}
+	layout := p.layout(p.app.width, p.app.bodyHeight())
+	if layout.page < 1 {
+		return nil
+	}
+	switch key {
 	case "d":
 		if p.withDQL != "" {
 			if p.prompt == p.metadata {
@@ -272,36 +260,66 @@ func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 		p.copyPrompt(p.prompt)
 		return status("copied investigation prompt")
 	case "o", "O":
-		p.app.overlay = nil
 		u := "claude-cli://open?" + url.Values{"q": {p.prompt}}.Encode()
-		return p.app.openLink(linkOption{Label: "Claude Code", URL: u})
+		if err := p.app.launchURL(u); err != nil {
+			return statusErr("could not request Claude Code; press y to copy")
+		}
+		p.app.overlay = nil
+		return status("requested Claude Code")
 	default:
-		lines, page := p.preview(p.app.width, p.app.bodyHeight())
-		p.scroll.handleKey(msg.String(), len(lines), page)
+		p.scroll.handleKey(key, len(p.lines(layout.columns)), layout.page)
 	}
 	return nil
 }
 
-func (p *investigationPicker) preview(width, height int) ([]string, int) {
-	return strings.Split(ansi.Hardwrap(p.prompt, max(1, min(92, width-6)), true), "\n"), max(1, height-7)
+type investigationLayout struct {
+	columns, page int
+	notice        string
+	boxed         bool
+}
+
+func (p *investigationPicker) layout(width, height int) investigationLayout {
+	notice := "Review before sharing tenant context with an AI agent. In a remote terminal, copy for a local agent."
+	if p.withDQL != "" {
+		mode := "Metadata only (default). d includes verbatim DQL."
+		if p.prompt != p.metadata {
+			mode = "Verbatim DQL included. d returns to metadata only."
+		}
+		notice = mode + " DQL is not redacted. Remove secrets and pasted telemetry before sharing."
+	}
+	fit := func(columns, rows int, boxed bool) investigationLayout {
+		columns = min(92, columns)
+		if columns < 24 {
+			return investigationLayout{}
+		}
+		wrapped := ansi.Wrap(notice, columns, "")
+		return investigationLayout{columns: columns, page: rows - strings.Count(wrapped, "\n") - 3, notice: wrapped, boxed: boxed}
+	}
+	if layout := fit(width-theme.OverlayBox.GetHorizontalFrameSize(), height-theme.OverlayBox.GetVerticalFrameSize(), true); layout.page > 0 {
+		return layout
+	}
+	return fit(width, height, false)
+}
+
+func (p *investigationPicker) lines(columns int) []string {
+	return strings.Split(ansi.Hardwrap(strings.ReplaceAll(p.prompt, "\t", " "), columns, true), "\n")
 }
 
 func (p *investigationPicker) View(width, height int) string {
-	lines, page := p.preview(width, height)
+	layout := p.layout(width, height)
+	if layout.page < 1 {
+		return ansi.Truncate("Resize to review or share the prompt", width, "…")
+	}
+	lines, page := p.lines(layout.columns), layout.page
 	p.scroll.cursor = min(p.scroll.cursor, len(lines)-1)
 	p.scroll.clamp(page)
 	start := p.scroll.offset
 	end := min(len(lines), start+page)
 	title := theme.OverlayTitle.Render("Investigate in…")
-	notice := theme.Dim.Render("Review before sharing tenant context with an AI agent.")
-	remote := theme.Dim.Render("On a remote terminal, copy for a local agent.")
-	if p.withDQL != "" {
-		if p.prompt == p.metadata {
-			remote = theme.Dim.Render("DQL excluded. Press d to include text, literals, and comments.")
-		} else {
-			remote = theme.Dim.Render("Verbatim DQL included. Review all text or press d to exclude.")
-		}
+	position := theme.Dim.Render(ansi.Truncate(fmt.Sprintf("Prompt lines %d–%d of %d", start+1, end, len(lines)), layout.columns, "…"))
+	content := title + "\n" + theme.Dim.Render(layout.notice) + "\n" + position + "\n" + strings.Join(lines[start:end], "\n")
+	if layout.boxed {
+		return centerOverlay(width, height, content)
 	}
-	position := theme.Dim.Render(fmt.Sprintf("Prompt lines %d–%d of %d", start+1, end, len(lines)))
-	return centerOverlay(width, height, title+"\n"+notice+"\n"+remote+"\n"+position+"\n\n"+strings.Join(lines[start:end], "\n"))
+	return content
 }
