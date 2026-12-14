@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -54,32 +55,52 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if len(buckets) == 0 {
 		return renderTableTile(st, width, maxLines, zoomed)
 	}
-	limit := maxLines
+	limit := min(len(buckets), max(1, width/4))
 	if !zoomed {
 		limit = min(limit, 8)
 	}
 	if len(buckets) > limit {
 		buckets = buckets[:limit]
 	}
-	chartH := max(2, min(6, maxLines-2))
+	chartH := max(1, min(6, maxLines-2))
 	if !zoomed {
 		chartH = min(chartH, 4)
 	}
 	if maxValue == 0 {
 		maxValue = 1
 	}
-	cellW := max(1, min(4, (width-2)/len(buckets)))
+	barCellW := max(1, min(3, (width-len(buckets))/len(buckets)))
+	labelCellW := max(1, min(8, (width-1)/len(buckets)))
+	rangeUnit := ""
+	compactRanges, commonRangeUnit := false, true
+	for _, item := range buckets {
+		unit := dashboardRangeUnit(item.label)
+		if unit == "" || (rangeUnit != "" && unit != rangeUnit) {
+			commonRangeUnit = false
+			break
+		}
+		rangeUnit = unit
+		if ansi.StringWidth(item.label) > labelCellW {
+			compactRanges = true
+		}
+	}
+	if !commonRangeUnit || rangeUnit == "" {
+		compactRanges = false
+	}
 	var out []string
 	for row := chartH; row > 0; row-- {
 		var line strings.Builder
 		line.WriteByte(' ')
 		for i, item := range buckets {
 			height := int(math.Round(item.value / maxValue * float64(chartH)))
+			if item.value > 0 {
+				height = max(1, height)
+			}
 			glyph := " "
 			if height >= row {
 				glyph = "█"
 			}
-			line.WriteString(theme.SeriesAt(0).Render(strings.Repeat(glyph, cellW)))
+			line.WriteString(theme.SeriesAt(0).Render(strings.Repeat(glyph, barCellW)))
 			if i < len(buckets)-1 {
 				line.WriteByte(' ')
 			}
@@ -88,10 +109,22 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	}
 	var labels []string
 	for _, item := range buckets {
-		labels = append(labels, ansi.Truncate(item.label, cellW, "…"))
+		label := item.label
+		if compactRanges {
+			label = strings.ReplaceAll(strings.TrimSuffix(label, rangeUnit), "–", "-")
+		}
+		labels = append(labels, padRight(ansi.Truncate(label, labelCellW, "…"), labelCellW))
 	}
-	out = append(out, " "+strings.Join(labels, " "))
-	out = append(out, " "+theme.Dim.Render("range "+rangeField+" · "+valueField))
+	separator := " "
+	if 1+len(labels)*(labelCellW+1) > width {
+		separator = ""
+	}
+	out = append(out, " "+strings.Join(labels, separator))
+	axisLabel := valueField
+	if compactRanges {
+		axisLabel += " · " + rangeUnit + " bins"
+	}
+	out = append(out, " "+theme.Dim.Render(axisLabel))
 	return clampLines(out, maxLines)
 }
 
@@ -105,11 +138,45 @@ func dashboardRangeLabel(bounds map[string]any) string {
 		end = "?"
 	}
 	if a, ok := dashToFloat(bounds["start"]); ok {
-		if b, ok := dashToFloat(bounds["end"]); ok && (math.Abs(a) > 1e6 || math.Abs(b) > 1e6) {
-			start, end = catalog.FormatNs(a), catalog.FormatNs(b)
+		if b, ok := dashToFloat(bounds["end"]); ok && (math.Abs(a) >= 1e6 || math.Abs(b) >= 1e6) {
+			start, end = dashboardDurationRangeBound(bounds["start"], a), dashboardDurationRangeBound(bounds["end"], b)
+		}
+	}
+	return dashboardCompactRange(start, end)
+}
+
+func dashboardCompactRange(start, end string) string {
+	for _, unit := range []string{"µs", "ms", "ns", "s"} {
+		if strings.HasSuffix(end, unit) && (start == "0" || strings.HasSuffix(start, unit)) {
+			return strings.TrimSuffix(start, unit) + "–" + strings.TrimSuffix(end, unit) + unit
 		}
 	}
 	return start + "–" + end
+}
+
+func dashboardRangeUnit(label string) string {
+	for _, unit := range []string{"µs", "ms", "ns", "s"} {
+		if !strings.HasSuffix(label, unit) {
+			continue
+		}
+		prefix := strings.TrimSuffix(label, unit)
+		if strings.Contains(prefix, "µs") || strings.Contains(prefix, "ms") ||
+			strings.Contains(prefix, "ns") || (unit == "s" && strings.Contains(prefix, "m")) {
+			return ""
+		}
+		return unit
+	}
+	return ""
+}
+
+func dashboardDurationRangeBound(value any, numeric float64) string {
+	if numeric == 0 {
+		return "0"
+	}
+	formatted := catalog.FormatNs(value)
+	formatted = strings.ReplaceAll(formatted, ".0ms", "ms")
+	formatted = strings.ReplaceAll(formatted, ".00s", "s")
+	return formatted
 }
 
 func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
@@ -163,19 +230,24 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	if len(xs) == 0 || len(ys) == 0 {
 		return renderTableTile(st, width, maxLines, zoomed)
 	}
-	cellW := max(1, min(5, (width-10)/len(xs)))
-	labelW := max(4, min(12, width-len(xs)*(cellW+1)-2))
+	labelW := min(12, max(4, width/4))
+	xLabels := dashboardHeatmapLabels(xs)
+	maxColumns := max(1, (width-labelW-1)/2)
+	if len(xs) > maxColumns {
+		xs, xLabels = dashboardSampleHeatmapColumns(xs, xLabels, maxColumns)
+	}
+	cellW := max(1, min(8, (width-labelW-1)/len(xs)-1))
 	rowLimit := maxLines - 1
 	if len(ys) > rowLimit {
 		ys = ys[:max(1, rowLimit)]
 	}
 	shades := []string{" ", "░", "▒", "▓", "█"}
 	var out []string
-	xlabels := make([]string, len(xs))
-	for i, x := range xs {
-		xlabels[i] = padRight(ansi.Truncate(x, cellW, "…"), cellW)
+	formattedLabels := make([]string, len(xLabels))
+	for i, label := range xLabels {
+		formattedLabels[i] = padRight(ansi.Truncate(label, cellW, "…"), cellW)
 	}
-	out = append(out, " "+strings.Repeat(" ", labelW)+" "+strings.Join(xlabels, " "))
+	out = append(out, " "+strings.Repeat(" ", labelW)+" "+strings.Join(formattedLabels, " "))
 	for _, y := range ys {
 		line := " " + padRight(ansi.Truncate(y, labelW, "…"), labelW) + " "
 		for _, x := range xs {
@@ -187,6 +259,9 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 					ratio = (value - minValue) / (maxValue - minValue)
 				}
 				idx := min(len(shades)-1, int(math.Round(ratio*float64(len(shades)-1))))
+				if value > 0 {
+					idx = max(1, idx)
+				}
 				shade = shades[idx]
 			}
 			line += theme.Class("ok", padRight(shade, cellW))
@@ -234,11 +309,66 @@ func renderTimeseriesHeatmap(st *tileRenderState, width, maxLines int, zoomed bo
 				ratio = (value - minValue) / (maxValue - minValue)
 			}
 			idx := min(len(shades)-1, int(math.Round(ratio*float64(len(shades)-1))))
+			if value > 0 {
+				idx = max(1, idx)
+			}
 			line += theme.Class("ok", shades[idx])
 		}
 		out = append(out, line)
 	}
 	return clampLines(out, maxLines)
+}
+
+func dashboardHeatmapLabels(labels []string) []string {
+	times := make([]time.Time, len(labels))
+	var minTime, maxTime time.Time
+	validCount := 0
+	for i, label := range labels {
+		parsed, err := time.Parse(time.RFC3339Nano, label)
+		if err != nil {
+			continue
+		}
+		times[i] = parsed
+		if validCount == 0 || parsed.Before(minTime) {
+			minTime = parsed
+		}
+		if validCount == 0 || parsed.After(maxTime) {
+			maxTime = parsed
+		}
+		validCount++
+	}
+	if validCount == 0 {
+		return labels
+	}
+	multiDay := maxTime.Sub(minTime) > 24*time.Hour
+	formatted := make([]string, len(labels))
+	for i, label := range labels {
+		switch {
+		case times[i].IsZero():
+			formatted[i] = label
+		case multiDay:
+			formatted[i] = times[i].Local().Format("Jan 02 15h")
+		default:
+			formatted[i] = times[i].Local().Format("15:04")
+		}
+	}
+	return formatted
+}
+
+func dashboardSampleHeatmapColumns(keys, labels []string, target int) ([]string, []string) {
+	if target <= 0 || len(keys) <= target {
+		return keys, labels
+	}
+	if target == 1 {
+		return []string{keys[len(keys)-1]}, []string{labels[len(labels)-1]}
+	}
+	sampledKeys, sampledLabels := make([]string, target), make([]string, target)
+	step := float64(len(keys)-1) / float64(target-1)
+	for i := range target {
+		index := int(math.Round(float64(i) * step))
+		sampledKeys[i], sampledLabels[i] = keys[index], labels[index]
+	}
+	return sampledKeys, sampledLabels
 }
 
 func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
@@ -292,7 +422,7 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 	if maxY == minY {
 		maxY = minY + 1
 	}
-	canvasW := max(4, width-14)
+	canvasW := max(4, width-2)
 	canvasH := max(2, min(10, maxLines-2))
 	pixelsW, pixelsH := canvasW*2, canvasH*4
 	canvas := make([][]uint8, canvasH)
@@ -395,8 +525,12 @@ func renderTreemapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	if len(items) > limit {
 		items = items[:limit]
 	}
-	barW := max(4, min(width/2, 30))
-	nameW := max(4, width-barW-12)
+	names := make([]string, len(items))
+	for i, item := range items {
+		names[i] = item.name
+	}
+	nameW := dashboardLabelWidth(names, width)
+	barW := max(1, width-nameW-8)
 	var out []string
 	for i, item := range items {
 		bar := int(math.Round(item.value / maxValue * float64(barW)))
@@ -404,8 +538,9 @@ func renderTreemapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 		if total > 0 {
 			pct = item.value / total * 100
 		}
-		out = append(out, fmt.Sprintf(" %-*s %s %4.0f%%", nameW,
-			ansi.Truncate(item.name, nameW, "…"), theme.SeriesAt(i).Render(strings.Repeat("█", bar)), pct))
+		out = append(out, fmt.Sprintf(" %s %s %5.1f%%",
+			padRight(ansi.Truncate(item.name, nameW, "…"), nameW),
+			theme.SeriesAt(i).Render(strings.Repeat("█", bar)), pct))
 	}
 	return out
 }

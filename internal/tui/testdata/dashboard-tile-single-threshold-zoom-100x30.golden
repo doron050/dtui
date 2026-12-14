@@ -2,5 +2,5 @@
  $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=timeout  $Limit=10  $Scr…
  Threshold value   value  S
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- 12
+  104
  errors

@@ -2,6 +2,6 @@
  $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=timeout  $Limit=10  $Scr…
  Rich table   table  S
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- SERVICE         REQUESTS    DESCRIPTION    TREND
- checkout        42          docs           ▁▂▄█
- payments        20          synthetic row  ▁▃▅█
+ LOGLEVEL  TIMESTAMP     COUNT  DURATION  CONTENT
+ ERROR     Dec 14 00:00  42     2.3ms     SYNTHETIC sample row with enough text to fill the re…
+ WARN      Dec 13 23:00  20     5.0ms     Another synthetic row with a deliberately longer tex…

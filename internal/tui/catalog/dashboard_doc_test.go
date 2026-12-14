@@ -16,7 +16,7 @@ func TestParseDashboardDocAndLayoutRows(t *testing.T) {
 			}
 		},
 		"variables": [
-			{ "key": "Env", "type": "csv", "input": "synthetic, staging", "multiple": true, "defaultValue": ["SYNTHETIC-ENV-ID*"] },
+			{ "key": "Env", "type": "csv", "input": "synthetic, staging", "multiple": true, "defaultValue": ["3420b2ac-f1cf-4b24-b62d-61ba1ba8ed05*"] },
 			{ "key": "Threshold", "type": "text", "defaultValue": "50" }
 		],
 		"tiles": {
@@ -59,6 +59,15 @@ func TestParseDashboardDocAndLayoutRows(t *testing.T) {
 	}
 	if len(rows[2]) != 1 || rows[2][0].ID != "10" {
 		t.Errorf("row 2 = %+v, want [10]", rows[2])
+	}
+}
+
+func TestDashboardWildcardRequiresExactToken(t *testing.T) {
+	if !(DashboardValue{DashboardWildcardToken}).IsWildcard() {
+		t.Fatal("Dynatrace wildcard token should be recognized")
+	}
+	if (DashboardValue{"foo*"}).IsWildcard() {
+		t.Fatal("ordinary values ending with * must not be treated as wildcard")
 	}
 }
 
@@ -305,5 +314,53 @@ func TestDashboardVisualizationSettingsTolerateVariants(t *testing.T) {
 	}
 	if vs.ValueBoundaries == nil || vs.DataMapping.MaxDataField != "ceiling" || len(vs.Coloring.ColorRules) != 1 {
 		t.Errorf("extended visualization settings = %+v", vs)
+	}
+}
+
+func TestDashboardDataMappingAcceptsAxisAliasesAndConnectionFields(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles":{
+			"axes":{"type":"data","visualizationSettings":{
+				"dataMapping":{
+					"xAxis":"count","yAxis":"avg_ms","value":"count",
+					"displayedFields":["route"],"latitudes":"latitudes","longitudes":"longitudes",
+					"fromLatitude":"from_lat","fromLongitude":"from_lon",
+					"toLatitude":"to_lat","toLongitude":"to_lon"
+				},
+				"chartSettings":{
+					"fieldMapping":{"lower":"bottom","upper":"top"},
+					"bandChartSettings":{"lower":"lo","upper":"hi"}
+				}
+			}},
+			"legacy":{"type":"data","visualizationSettings":{
+				"dataMapping":{"x":"old_x","y":"old_y"}
+			}}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := doc.Tiles["axes"].VisualizationSettings.DataMapping
+	if mapping == nil || mapping.X != "count" || mapping.Y != "avg_ms" ||
+		mapping.Value != "count" || mapping.Latitudes != "latitudes" ||
+		mapping.Longitudes != "longitudes" || len(mapping.DisplayedFields) != 1 ||
+		mapping.DisplayedFields[0] != "route" {
+		t.Fatalf("axis and connection mapping = %+v", mapping)
+	}
+	if mapping.FromLatitude != "from_lat" || mapping.FromLongitude != "from_lon" ||
+		mapping.ToLatitude != "to_lat" || mapping.ToLongitude != "to_lon" {
+		t.Errorf("connection endpoint mapping = %+v", mapping)
+	}
+	band := doc.Tiles["axes"].VisualizationSettings.ChartSettings.BandChartSettings
+	if band == nil || band.Lower != "lo" || band.Upper != "hi" {
+		t.Errorf("band chart settings = %+v", band)
+	}
+	fieldMapping := doc.Tiles["axes"].VisualizationSettings.ChartSettings.FieldMapping
+	if fieldMapping == nil || fieldMapping.Lower != "bottom" || fieldMapping.Upper != "top" {
+		t.Errorf("band field mapping = %+v", fieldMapping)
+	}
+	legacy := doc.Tiles["legacy"].VisualizationSettings.DataMapping
+	if legacy == nil || legacy.X != "old_x" || legacy.Y != "old_y" {
+		t.Errorf("legacy mapping aliases = %+v", legacy)
 	}
 }

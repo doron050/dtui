@@ -253,7 +253,8 @@ func (v *dashboardView) Hints() []keyHint {
 	hints = append(hints,
 		keyHint{Key: "ctrl+q", Desc: "DQL"},
 		keyHint{Key: "o", Desc: "browser"},
-		keyHint{Key: "r", Desc: "refresh"},
+		keyHint{Key: "pgdn", Desc: "page down"},
+		keyHint{Key: "pgup", Desc: "page up"},
 	)
 	return hints
 }
@@ -523,6 +524,12 @@ func (v *dashboardView) startTileQueries() tea.Cmd {
 		}
 		start, end := catalog.TimeframeBounds(tf, now)
 		st.dql = catalog.SubstituteVariables(v.doc.QueryForTile(st.entry.Tile), catalog.WithTimeframeVars(resolvedMap, start, end))
+		if st.entry.Tile.Segments.Enabled {
+			st.showSegmentBadge = len(st.entry.Tile.Segments.Value) > 0
+		} else {
+			st.showSegmentBadge = v.doc.Settings.DefaultSegments.Enabled &&
+				len(v.doc.Settings.DefaultSegments.Value) > 0
+		}
 		st.segments = dashboardExecSegments(
 			catalog.DashboardSegmentsForTile(st.entry.Tile, v.doc.Settings, dashboardCatalogSegments(v.ds.segments)),
 		)
@@ -589,10 +596,10 @@ func (v *dashboardView) handleKey(msg tea.KeyMsg) tea.Cmd {
 				v.zoomScroll--
 			}
 			return claimKey
-		case "pgdn", "ctrl+d":
+		case "pgdn", "pgdown", "ctrl+d":
 			v.zoomScroll += max(1, v.height/2)
 			return claimKey
-		case "pgup", "ctrl+u":
+		case "pgup", "pageup", "ctrl+u":
 			v.zoomScroll = max(0, v.zoomScroll-max(1, v.height/2))
 			return claimKey
 		case "g":
@@ -622,11 +629,11 @@ func (v *dashboardView) handleKey(msg tea.KeyMsg) tea.Cmd {
 			v.focus = len(v.tiles) - 1
 		}
 		return claimKey
-	case "pgdn", "ctrl+d":
-		v.scrollY += max(1, v.height/2)
+	case "pgdn", "pgdown", "ctrl+d":
+		v.moveGridPage(1)
 		return claimKey
-	case "pgup", "ctrl+u":
-		v.scrollY = max(0, v.scrollY-max(1, v.height/2))
+	case "pgup", "pageup", "ctrl+u":
+		v.moveGridPage(-1)
 		return claimKey
 	case "enter", "z":
 		if len(v.tiles) > 0 {
@@ -648,6 +655,42 @@ func (v *dashboardView) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return claimKey
 	}
 	return nil
+}
+
+func (v *dashboardView) moveGridPage(direction int) {
+	if len(v.rowIndices) == 0 || direction == 0 {
+		return
+	}
+	currentRow := 0
+	for rowIndex, row := range v.rowIndices {
+		for _, idx := range row {
+			if idx == v.focus {
+				currentRow = rowIndex
+				goto found
+			}
+		}
+	}
+found:
+	pageRows := max(1, (v.height-4)/6)
+	targetRow := max(0, min(len(v.rowIndices)-1, currentRow+direction*pageRows))
+	if targetRow == currentRow {
+		return
+	}
+	if v.focus < 0 || v.focus >= len(v.tiles) {
+		return
+	}
+	currentX := v.tiles[v.focus].entry.Layout.X
+	bestIdx, bestDistance := v.rowIndices[targetRow][0], int(^uint(0)>>1)
+	for _, idx := range v.rowIndices[targetRow] {
+		distance := v.tiles[idx].entry.Layout.X - currentX
+		if distance < 0 {
+			distance = -distance
+		}
+		if distance < bestDistance {
+			bestIdx, bestDistance = idx, distance
+		}
+	}
+	v.focus = bestIdx
 }
 
 func (v *dashboardView) editableVisibleVars() []*dashVarState {
@@ -919,8 +962,10 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 	focusStart, focusEnd := 0, 0
 
 	for _, idxs := range v.rowIndices {
-		// Decide whether this row's tiles fit side-by-side (min 30 cols per tile).
-		sideBySide := len(idxs) > 1 && width/len(idxs) >= 30
+		// Keep narrow terminal cards side-by-side when each still has a body
+		// column after borders and padding.
+		availableWidth := width - max(0, len(idxs)-1)
+		sideBySide := len(idxs) > 1 && availableWidth/len(idxs) >= 12
 		if !sideBySide {
 			for _, idx := range idxs {
 				start := len(allLines)
@@ -945,9 +990,12 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 		used := 0
 		for i, idx := range idxs {
 			if i == len(idxs)-1 {
-				widths[i] = max(20, avail-used)
+				widths[i] = avail - used
 			} else {
-				w := max(20, avail*max(1, v.tiles[idx].entry.Layout.W)/totalW)
+				remainingCards := len(idxs) - i - 1
+				maxWidth := avail - used - remainingCards*12
+				w := avail * max(1, v.tiles[idx].entry.Layout.W) / totalW
+				w = max(12, min(maxWidth, w))
 				widths[i] = w
 				used += w
 			}
@@ -999,30 +1047,25 @@ func (v *dashboardView) renderTileCard(idx, cardW int, zoomed bool) string {
 	bodyLines := renderTileBody(st, innerW, maxLines, zoomed)
 
 	// Tile header line inside card.
-	titleText := catalog.SafeText(st.entry.Tile.Title)
-	if titleText == "" {
-		if st.entry.Tile.Type == "markdown" {
-			titleText = "Markdown"
-		} else {
-			titleText = "Tile " + st.entry.ID
-		}
-	}
+	titleText := dashboardTileTitle(st.entry)
 	badge := tileVizBadge(st.entry.Tile)
 	if st.timeframeLabel != "" {
 		badge += " ⏱" + st.timeframeLabel
 	}
-	if len(st.segments) > 0 {
+	if st.showSegmentBadge {
 		badge += " S"
 	}
 	meta := ""
 	if st.entry.Tile.Type == "data" && st.hasLoaded && st.err == nil {
-		meta = fmt.Sprintf(" %d", len(st.records))
+		if innerW >= 18 {
+			meta = fmt.Sprintf(" %d", len(st.records))
+		}
 		if st.notices > 0 {
 			meta += " ⚠"
 		}
 	}
 	badgePart := theme.Dim.Render("[" + badge + meta + "]")
-	titleMax := max(4, innerW-ansi.StringWidth(badgePart)-2)
+	titleMax := max(1, innerW-ansi.StringWidth(badgePart)-2)
 	titleStyle := theme.PanelTitle2
 	if focused {
 		titleStyle = theme.PanelTitle
@@ -1074,6 +1117,8 @@ func tileVizBadge(t catalog.DashboardTile) string {
 		return "line"
 	case "areaChart":
 		return "area"
+	case "bandChart":
+		return "band"
 	case "barChart":
 		return "bar"
 	case "categoricalBarChart":
@@ -1090,6 +1135,8 @@ func tileVizBadge(t catalog.DashboardTile) string {
 		return "gauge"
 	case "topList":
 		return "top"
+	case "honeycomb":
+		return "honeycomb"
 	case "histogram":
 		return "hist"
 	case "heatmap":
@@ -1123,15 +1170,12 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 	innerW := max(12, width-4)
 	bodyLines := renderTileBody(st, innerW, max(10, bodyH-4), true)
 
-	titleText := catalog.SafeText(st.entry.Tile.Title)
-	if titleText == "" {
-		titleText = "Tile " + st.entry.ID
-	}
+	titleText := dashboardTileTitle(st.entry)
 	badge := tileVizBadge(st.entry.Tile)
 	if st.timeframeLabel != "" {
 		badge += "  ⏱ " + st.timeframeLabel
 	}
-	if len(st.segments) > 0 {
+	if st.showSegmentBadge {
 		badge += "  S"
 	}
 	hdr := " " + theme.OverlayTitle.Render(titleText) + "  " + theme.Badge.Render(badge)
@@ -1149,6 +1193,16 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 	}
 	end := min(len(lines), v.zoomScroll+bodyH)
 	return strings.Join(lines[v.zoomScroll:end], "\n")
+}
+
+func dashboardTileTitle(entry catalog.DashboardTileEntry) string {
+	if title := catalog.SafeText(entry.Tile.Title); title != "" {
+		return title
+	}
+	if entry.Tile.Type == "markdown" {
+		return "Markdown"
+	}
+	return "Tile " + entry.ID
 }
 
 func (v *dashboardView) renderVarPicker(width, bodyH int) string {

@@ -2,5 +2,5 @@
  $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=timeout  $Limit=10  $Scr…
  Explore generated query   table  S
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- ERRORS  REQUESTS  SERVICE
- 1       5         checkout
+ SERVICE   ERRORS  REQUESTS
+ checkout  1       5

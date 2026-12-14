@@ -148,7 +148,8 @@ credential store. Details in [docs/design/tui.md](docs/design/tui.md) and the
 ### Dashboard viewer
 
 From `:dashboards`, press `enter` to open a document. Use `j/k` or `h/l` to
-focus tiles, `enter` to zoom, and `esc` to return. Press `v` to edit variables,
+focus tiles, `pgdn`/`pgup` or `ctrl+d`/`ctrl+u` to page through the grid,
+`enter` to zoom, and `esc` to return. Press `v` to edit variables,
 `ctrl+q` to reveal the selected tile's DQL, `c` to copy its query command, and
 `o` to open the dashboard in the web UI. The terminal viewer is read-only and
 terminal-grade; code and analyzer tiles are never executed.

@@ -2,4 +2,5 @@
  $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=timeout  $Limit=10  $Scr…
  Timeseries heatmap   heat  S
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- checkout      ░▒░█
+ ERROR        ░░░░░░░░ ░░░░░░░░░░░░░░░
+ WARN         ░░░░░░░░▒▒▒▒▒▒▓▓ ▓▓▓████

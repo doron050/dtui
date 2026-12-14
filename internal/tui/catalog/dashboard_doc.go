@@ -127,7 +127,7 @@ func (v *DashboardValue) UnmarshalJSON(data []byte) error {
 // IsWildcard reports whether the value slice holds Dynatrace's "all selected"
 // wildcard sentinel.
 func (v DashboardValue) IsWildcard() bool {
-	return len(v) == 1 && strings.HasSuffix(v[0], "*")
+	return len(v) == 1 && v[0] == DashboardWildcardToken
 }
 
 // DashboardTile is one tile on a dashboard ("data", "markdown", "code", "slo").
@@ -334,10 +334,16 @@ type DashboardSingleValueCfg struct {
 // DashboardChartCfg configures lineChart/areaChart/barChart/categoricalBarChart.
 type DashboardChartCfg struct {
 	FieldMapping                *DashboardChartFieldMapping   `json:"fieldMapping,omitempty"`
+	BandChartSettings           *DashboardBandChartSettings   `json:"bandChartSettings,omitempty"`
 	CircleChartSettings         *DashboardCircleChartCfg      `json:"circleChartSettings,omitempty"`
 	CategoricalBarChartSettings *DashboardCategoricalChartCfg `json:"categoricalBarChartSettings,omitempty"`
 	HiddenLegendFields          []string                      `json:"hiddenLegendFields,omitempty"`
 	GapPolicy                   string                        `json:"gapPolicy,omitempty"`
+}
+
+type DashboardBandChartSettings struct {
+	Lower string `json:"lower,omitempty"`
+	Upper string `json:"upper,omitempty"`
 }
 
 type DashboardCircleChartCfg struct {
@@ -385,6 +391,10 @@ type DashboardChartFieldMapping struct {
 	LeftAxisValues  []string `json:"leftAxisValues,omitempty"`
 	RightAxisValues []string `json:"rightAxisValues,omitempty"`
 	Timestamp       string   `json:"timestamp,omitempty"`
+	Lower           string   `json:"lower,omitempty"`
+	Upper           string   `json:"upper,omitempty"`
+	LowerField      string   `json:"lowerField,omitempty"`
+	UpperField      string   `json:"upperField,omitempty"`
 }
 
 // DashboardDataMapping holds displayedFields for charts/tables.
@@ -394,18 +404,47 @@ type DashboardDataMapping struct {
 	MinDataField    string   `json:"minDataField,omitempty"`
 	MaxDataField    string   `json:"maxDataField,omitempty"`
 	BucketValue     string   `json:"bucketValue,omitempty"`
-	X               string   `json:"x,omitempty"`
-	Y               string   `json:"y,omitempty"`
+	X               string   `json:"-"`
+	Y               string   `json:"-"`
 	CountryCode     string   `json:"countryCode,omitempty"`
 	Dimension       string   `json:"dimension,omitempty"`
 	Nodes           string   `json:"nodes,omitempty"`
 	Latitude        string   `json:"latitude,omitempty"`
 	Longitude       string   `json:"longitude,omitempty"`
 	Radius          string   `json:"radius,omitempty"`
+	Latitudes       string   `json:"latitudes,omitempty"`
+	Longitudes      string   `json:"longitudes,omitempty"`
 	FromLatitude    string   `json:"fromLatitude,omitempty"`
 	FromLongitude   string   `json:"fromLongitude,omitempty"`
 	ToLatitude      string   `json:"toLatitude,omitempty"`
 	ToLongitude     string   `json:"toLongitude,omitempty"`
+}
+
+func (m *DashboardDataMapping) UnmarshalJSON(data []byte) error {
+	type plain DashboardDataMapping
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*m = DashboardDataMapping(decoded)
+	var axes struct {
+		X     string `json:"x"`
+		Y     string `json:"y"`
+		XAxis string `json:"xAxis"`
+		YAxis string `json:"yAxis"`
+	}
+	if err := json.Unmarshal(data, &axes); err != nil {
+		return err
+	}
+	m.X = axes.XAxis
+	if m.X == "" {
+		m.X = axes.X
+	}
+	m.Y = axes.YAxis
+	if m.Y == "" {
+		m.Y = axes.Y
+	}
+	return nil
 }
 
 type DashboardBound struct {

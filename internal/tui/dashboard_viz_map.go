@@ -20,11 +20,14 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 	if len(st.records) == 0 {
 		return []string{" " + theme.Dim.Render("map → table · o opens map"), theme.Dim.Render("∅ no locations")}
 	}
-	_, valueField := pickCategoryValueCols(st.records)
-	barW := max(4, min(14, width/5))
+	_, detectedValueField := pickCategoryValueCols(st.records)
 	var out []string
 	switch viz {
 	case "choropleth":
+		valueField := mapping.Value
+		if valueField == "" {
+			valueField = detectedValueField
+		}
 		countryField := mapping.CountryCode
 		if countryField == "" {
 			countryField = mapping.Dimension
@@ -32,49 +35,76 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 		if countryField == "" {
 			countryField, _ = pickCategoryValueCols(st.records)
 		}
+		labels, values := make([]string, 0, len(st.records)), make([]string, 0, len(st.records))
 		maxValue := 0.0
 		for _, rec := range st.records {
-			if value, ok := dashToFloat(rec[valueField]); ok {
-				maxValue = math.Max(maxValue, value)
-			}
+			label := catalog.SafeText(catalog.FormatValue(rec[countryField]))
+			value, _ := dashToFloat(rec[valueField])
+			labels = append(labels, label)
+			values = append(values, catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField)))
+			maxValue = math.Max(maxValue, value)
 		}
 		if maxValue == 0 {
 			maxValue = 1
 		}
+		labelW := dashboardLabelWidth(labels, width)
+		valueW := dashboardValueWidth(values, width)
+		barW := max(1, width-labelW-valueW-3)
 		for _, rec := range st.records {
 			name := catalog.SafeText(catalog.FormatValue(rec[countryField]))
 			value, _ := dashToFloat(rec[valueField])
 			bar := output.RenderGradientBar(math.Max(0, value), maxValue, barW)
-			out = append(out, fmt.Sprintf(" %-*s %s %s", max(4, width-barW-16),
-				ansi.Truncate(name, max(4, width-barW-16), "…"), bar,
-				catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField))))
+			formatted := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField))
+			out = append(out, " "+padRight(ansi.Truncate(name, labelW, "…"), labelW)+
+				" "+bar+" "+padRight(ansi.Truncate(formatted, valueW, "…"), valueW))
 		}
 	case "connectionMap":
-		fromFields := []string{mapping.FromLatitude, mapping.FromLongitude}
-		toFields := []string{mapping.ToLatitude, mapping.ToLongitude}
-		fromName, toName := mapping.Dimension, mapping.CountryCode
-		if fromName == "" {
-			fromName = firstPresentMapField(st.records, "from", "source", "origin")
-			if fromName == "" {
-				fromName = fromFields[0]
-			}
+		routeField := mapping.Dimension
+		if routeField == "" && len(mapping.DisplayedFields) > 0 {
+			routeField = mapping.DisplayedFields[0]
 		}
-		if toName == "" {
-			toName = firstPresentMapField(st.records, "to", "target", "destination")
-			if toName == "" {
-				toName = toFields[0]
-			}
-		}
+		valueField := mapping.Value
 		for _, rec := range st.records {
-			from := dashboardMapLabel(rec, fromName, fromFields)
-			to := dashboardMapLabel(rec, toName, toFields)
-			value := catalog.SafeText(catalog.FormatValue(rec[valueField]))
-			out = append(out, fmt.Sprintf(" %s → %s  %s", from, to, value))
+			if routeField == "" {
+				if _, ok := rec["route"]; ok {
+					routeField = "route"
+				}
+			}
+			route := catalog.SafeText(catalog.FormatValue(rec[routeField]))
+			from, to := dashboardConnectionEndpoints(rec, mapping)
+			if valueField == "" {
+				valueField = dashboardMapNumericField(rec, mapping)
+			}
+			value := ""
+			if valueField != "" {
+				value = catalog.SafeText(catalog.FormatValue(rec[valueField]))
+			}
+			out = append(out, fmt.Sprintf(" %s  %s → %s  %s", route, from, to, value))
 		}
 	default:
+		if viz == "dotMap" && mapping.Value == "" {
+			fields := mapping.DisplayedFields
+			if len(fields) == 0 && mapping.Dimension != "" {
+				fields = []string{mapping.Dimension}
+			}
+			for _, rec := range st.records {
+				var parts []string
+				for _, field := range fields {
+					if value, ok := rec[field]; ok && value != nil {
+						parts = append(parts, catalog.SafeText(catalog.FormatValue(value)))
+					}
+				}
+				out = append(out, " "+strings.Join(parts, "  "))
+			}
+			break
+		}
 		nameField := mapping.Dimension
-		if nameField == "" {
-			nameField, _ = pickCategoryValueCols(st.records)
+		if nameField == "" && len(mapping.DisplayedFields) > 0 {
+			nameField = mapping.DisplayedFields[0]
+		}
+		valueField := mapping.Value
+		if viz == "bubbleMap" && mapping.Radius != "" {
+			valueField = mapping.Radius
 		}
 		latField, lonField := mapping.Latitude, mapping.Longitude
 		if latField == "" {
@@ -85,11 +115,11 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 		}
 		for _, rec := range st.records {
 			name := catalog.SafeText(catalog.FormatValue(rec[nameField]))
-			lat := catalog.SafeText(catalog.FormatValue(rec[latField]))
-			lon := catalog.SafeText(catalog.FormatValue(rec[lonField]))
-			value := catalog.SafeText(catalog.FormatValue(rec[valueField]))
-			if viz == "bubbleMap" && mapping.Radius != "" {
-				value += " · r=" + catalog.SafeText(catalog.FormatValue(rec[mapping.Radius]))
+			lat := dashboardMapCoordinateValue(rec[latField])
+			lon := dashboardMapCoordinateValue(rec[lonField])
+			value := ""
+			if valueField != "" {
+				value = catalog.SafeText(catalog.FormatValue(rec[valueField]))
 			}
 			out = append(out, fmt.Sprintf(" %s  %s, %s  %s", name, lat, lon, value))
 		}
@@ -99,6 +129,78 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 		out[i] = ansi.Truncate(line, width, "…")
 	}
 	return clampLines(out, maxLines)
+}
+
+func dashboardMapNumericField(record map[string]any, mapping catalog.DashboardDataMapping) string {
+	excluded := map[string]bool{
+		mapping.Latitude: true, mapping.Longitude: true, mapping.Latitudes: true, mapping.Longitudes: true,
+		mapping.FromLatitude: true, mapping.FromLongitude: true, mapping.ToLatitude: true, mapping.ToLongitude: true,
+	}
+	for _, field := range sortedKeys(record) {
+		if excluded[field] {
+			continue
+		}
+		if _, ok := dashToFloat(record[field]); ok {
+			return field
+		}
+	}
+	return ""
+}
+
+func dashboardConnectionEndpoints(record map[string]any, mapping catalog.DashboardDataMapping) (string, string) {
+	from := dashboardCoordinatePair(record, mapping.FromLatitude, mapping.FromLongitude)
+	to := dashboardCoordinatePair(record, mapping.ToLatitude, mapping.ToLongitude)
+	if mapping.Latitudes != "" && mapping.Longitudes != "" {
+		latitudes := dashboardMapArray(record[mapping.Latitudes])
+		longitudes := dashboardMapArray(record[mapping.Longitudes])
+		if len(latitudes) >= 2 && len(longitudes) >= 2 {
+			return latitudes[0] + "," + longitudes[0], latitudes[1] + "," + longitudes[1]
+		}
+	}
+	if from == "" {
+		from = dashboardCoordinatePair(record, "fromLatitude", "fromLongitude")
+		if from == "" {
+			from = dashboardCoordinatePair(record, "fromLat", "fromLon")
+		}
+	}
+	if to == "" {
+		to = dashboardCoordinatePair(record, "toLatitude", "toLongitude")
+		if to == "" {
+			to = dashboardCoordinatePair(record, "toLat", "toLon")
+		}
+	}
+	return from, to
+}
+
+func dashboardCoordinatePair(record map[string]any, latitude, longitude string) string {
+	if latitude == "" || longitude == "" {
+		return ""
+	}
+	lat, latOK := record[latitude]
+	lon, lonOK := record[longitude]
+	if !latOK || !lonOK {
+		return ""
+	}
+	return dashboardMapCoordinateValue(lat) + "," + dashboardMapCoordinateValue(lon)
+}
+
+func dashboardMapCoordinateValue(value any) string {
+	if number, ok := dashToFloat(value); ok {
+		return fmt.Sprintf("%.2f", number)
+	}
+	return catalog.SafeText(catalog.FormatValue(value))
+}
+
+func dashboardMapArray(value any) []string {
+	values, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, len(values))
+	for i, item := range values {
+		out[i] = dashboardMapCoordinateValue(item)
+	}
+	return out
 }
 
 func dashboardTileMapping(vs catalog.DashboardVizSettings) catalog.DashboardDataMapping {
@@ -119,31 +221,6 @@ func dashboardTileMapping(vs catalog.DashboardVizSettings) catalog.DashboardData
 		}
 	}
 	return mapping
-}
-
-func firstPresentMapField(records []map[string]any, candidates ...string) string {
-	if len(records) == 0 {
-		return ""
-	}
-	for _, candidate := range candidates {
-		if _, ok := records[0][candidate]; ok {
-			return candidate
-		}
-	}
-	return ""
-}
-
-func dashboardMapLabel(rec map[string]any, name string, coordinateFields []string) string {
-	if value, ok := rec[name]; ok && value != nil {
-		return catalog.SafeText(catalog.FormatValue(value))
-	}
-	values := make([]string, 0, len(coordinateFields))
-	for _, field := range coordinateFields {
-		if value, ok := rec[field]; ok && value != nil {
-			values = append(values, catalog.SafeText(catalog.FormatValue(value)))
-		}
-	}
-	return strings.Join(values, ",")
 }
 
 func renderRawTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
@@ -181,7 +258,7 @@ func renderRecordCardsTile(st *tileRenderState, width, maxLines int, zoomed bool
 			if key == "timeframe" {
 				continue
 			}
-			value := catalog.SafeText(catalog.FormatValue(rec[key]))
+			value := dashboardRecordValue(key, rec[key])
 			line := " " + theme.FactLabel.Render(catalog.SafeText(key)) + "  " + value
 			if ansi.StringWidth(line) > width-1 {
 				line = ansi.Truncate(line, width-1, "…")

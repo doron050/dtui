@@ -2,5 +2,5 @@
  $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=timeout  $Limit=10  $Scr…
  Meter custom bounds   meter  S
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- 64  value
+ 64  ERROR+WARN of all
  █████████████████████████░░░░░░░░░░░░░░░

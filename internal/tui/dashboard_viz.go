@@ -3,10 +3,12 @@ package tui
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
@@ -20,17 +22,18 @@ import (
 
 // tileRenderState carries one tile's fetched data and status for rendering.
 type tileRenderState struct {
-	entry          catalog.DashboardTileEntry
-	dql            string // resolved DQL after variable substitution
-	records        []map[string]any
-	loading        bool
-	err            error
-	notices        int
-	mdCache        string
-	mdWidth        int
-	hasLoaded      bool
-	segments       []exec.FilterSegmentRef
-	timeframeLabel string
+	entry            catalog.DashboardTileEntry
+	dql              string // resolved DQL after variable substitution
+	records          []map[string]any
+	loading          bool
+	err              error
+	notices          int
+	mdCache          string
+	mdWidth          int
+	hasLoaded        bool
+	segments         []exec.FilterSegmentRef
+	showSegmentBadge bool
+	timeframeLabel   string
 }
 
 // mdLinkRe strips Markdown links `[label](url)` -> `label` in table cells.
@@ -238,10 +241,12 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 		text = catalog.SafeText(cfg.PrefixIcon) + " " + text
 	}
 	styled := theme.HeaderVal.Render(text)
-	if cls, ok := evalFieldThreshold(field, val, vs.Thresholds); ok {
-		styled = dashboardClass(cls, text)
-	} else if cls, ok := evalDashboardColoring(vs.Coloring, field, val); ok {
-		styled = dashboardClass(cls, text)
+	cls, styledValue := evalDashboardColoring(vs.Coloring, field, val)
+	if !styledValue {
+		cls, styledValue = evalFieldThreshold(field, val, vs.Thresholds)
+	}
+	if styledValue {
+		styled = dashboardValueClass(cls, text, cfg)
 	}
 
 	var out []string
@@ -295,9 +300,9 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 			}
 		}
 	}
-	if maxLines >= 2 && cfg != nil && cfg.Trend != nil && cfg.Trend.IsVisible && len(arr) > 1 {
-		first, last := arr[0], arr[len(arr)-1]
-		if !math.IsNaN(first) && !math.IsNaN(last) {
+	if maxLines >= 2 && showSparkline && cfg != nil && cfg.Trend != nil && cfg.Trend.IsVisible && len(arr) > 1 {
+		first, last, ok := dashboardSeriesFirstLast(arr)
+		if ok {
 			change := 0.0
 			if first != 0 {
 				change = (last - first) / math.Abs(first) * 100
@@ -356,9 +361,21 @@ func renderMeterTile(st *tileRenderState, width, maxLines int, gauge bool) []str
 	} else if cls, ok := evalDashboardColoring(vs.Coloring, field, val); ok {
 		valLine = dashboardClass(cls, formatted)
 	}
-	out := []string{
-		" " + valLine + "  " + theme.Dim.Render(catalog.SafeText(field)),
+	label := field
+	showLabel := true
+	if vs.Label != nil {
+		if vs.Label.Label != "" {
+			label = vs.Label.Label
+		}
+		if vs.Label.ShowLabel != nil {
+			showLabel = *vs.Label.ShowLabel
+		}
 	}
+	valueLine := " " + valLine
+	if showLabel && label != "" {
+		valueLine += "  " + theme.Dim.Render(catalog.SafeText(label))
+	}
+	out := []string{valueLine}
 	if gauge {
 		out = append(out, " "+theme.Dim.Render("◜"+strings.Repeat("─", max(1, barW-2))+"◝"))
 	}
@@ -479,12 +496,23 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 	if math.IsInf(minV, 1) || math.IsInf(maxV, -1) {
 		return []string{theme.Dim.Render("∅ all points null")}
 	}
-	if maxV == minV {
+	if viz == "areaChart" {
+		minV = 0
+		maxV = dashboardStackedAreaMax(series)
+		if maxV <= 0 {
+			maxV = 1
+		}
+	} else if maxV == minV {
 		maxV = minV + 1
 	}
 
 	// Plot primary series on braille canvas (and overlay up to 3 series).
-	canvas := renderDashboardSeriesGraph(series, chartW, chartH, minV, maxV, viz == "areaChart")
+	var canvas []string
+	if viz == "areaChart" {
+		canvas = renderDashboardStackedAreaGraph(series, chartW, chartH)
+	} else {
+		canvas = renderDashboardSeriesGraph(series, chartW, chartH, minV, maxV, false)
+	}
 
 	unit := series[0].unit
 	topLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(maxV, unit), yAxisW, "…"))
@@ -541,8 +569,13 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 func extractTimeseries(records []map[string]any, vs catalog.DashboardVizSettings) []dashSeries {
 	var wanted []string
 	if vs.ChartSettings != nil && vs.ChartSettings.FieldMapping != nil {
-		wanted = append(wanted, vs.ChartSettings.FieldMapping.LeftAxisValues...)
-		wanted = append(wanted, vs.ChartSettings.FieldMapping.RightAxisValues...)
+		mapping := vs.ChartSettings.FieldMapping
+		wanted = append(wanted, mapping.LeftAxisValues...)
+		wanted = append(wanted, mapping.RightAxisValues...)
+		wanted = append(wanted, mapping.Lower, mapping.Upper, mapping.LowerField, mapping.UpperField)
+	}
+	if vs.ChartSettings != nil && vs.ChartSettings.BandChartSettings != nil {
+		wanted = append(wanted, vs.ChartSettings.BandChartSettings.Lower, vs.ChartSettings.BandChartSettings.Upper)
 	}
 
 	var out []dashSeries
@@ -653,6 +686,94 @@ func renderDashboardSeriesGraph(series []dashSeries, width, height int, minV, ma
 	return out
 }
 
+func dashboardStackedAreaMax(series []dashSeries) float64 {
+	count := 0
+	for _, item := range series {
+		count = max(count, len(item.values))
+	}
+	maxValue := 0.0
+	for i := range count {
+		total := 0.0
+		for _, item := range series {
+			if i < len(item.values) && !math.IsNaN(item.values[i]) && !math.IsInf(item.values[i], 0) {
+				total += math.Max(0, item.values[i])
+			}
+		}
+		maxValue = math.Max(maxValue, total)
+	}
+	return maxValue
+}
+
+func renderDashboardStackedAreaGraph(series []dashSeries, width, height int) []string {
+	if width <= 0 || height <= 0 || len(series) == 0 {
+		return nil
+	}
+	pixelW, pixelH := width*2, height*4
+	values := make([][]float64, len(series))
+	for i, item := range series {
+		values[i] = resampleSeries(item.values, pixelW)
+	}
+	maxValue := dashboardStackedAreaMax(func() []dashSeries {
+		stacked := make([]dashSeries, len(values))
+		for i := range values {
+			stacked[i].values = values[i]
+		}
+		return stacked
+	}())
+	if maxValue <= 0 {
+		maxValue = 1
+	}
+	seriesBits := make([][][]uint8, len(series))
+	for i := range series {
+		seriesBits[i] = make([][]uint8, height)
+		for y := range height {
+			seriesBits[i][y] = make([]uint8, width)
+		}
+	}
+	for x := 0; x < pixelW; x++ {
+		cumulative := 0.0
+		for i, item := range values {
+			if x >= len(item) || math.IsNaN(item[x]) || math.IsInf(item[x], 0) {
+				continue
+			}
+			value := math.Max(0, item[x])
+			if value > 0 {
+				top := pixelH - 1 - int(math.Round((cumulative+value)/maxValue*float64(pixelH-1)))
+				bottom := pixelH - 1 - int(math.Round(cumulative/maxValue*float64(pixelH-1)))
+				for y := top; y <= bottom; y++ {
+					cellX, subX := x/2, x%2
+					cellY, subY := y/4, y%4
+					seriesBits[i][cellY][cellX] |= brailleDotBit(subX, subY)
+				}
+			}
+			cumulative += value
+		}
+	}
+	out := make([]string, height)
+	for y := range height {
+		var line strings.Builder
+		for x := range seriesBits[0][y] {
+			var pixel uint8
+			owner, ownerPixels := 0, 0
+			for i := range seriesBits {
+				seriesPixel := seriesBits[i][y][x]
+				pixel |= seriesPixel
+				if count := bits.OnesCount8(seriesPixel); count > ownerPixels {
+					owner, ownerPixels = i, count
+				}
+			}
+			glyph := string(rune(0x2800 + int(pixel)))
+			if pixel == 0 {
+				line.WriteString(glyph)
+			} else {
+				line.WriteString(theme.SeriesAt(owner).Render(glyph))
+			}
+		}
+		out[y] = line.String()
+	}
+	return out
+}
+
 func setDashboardPixel(bits [][]uint8, owners [][]int, x, y, owner int) {
 	if len(bits) == 0 || x < 0 || y < 0 || y >= len(bits)*4 || x >= len(bits[0])*2 {
 		return
@@ -718,7 +839,7 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 	if !zoomed {
 		chartH = min(chartH, 4)
 	}
-	maxBuckets := max(1, (width-2)/max(1, len(series)))
+	maxBuckets := max(1, (width-1)/(len(series)+1))
 	bucketLimit := min(buckets, maxBuckets)
 	seriesValues := make([][]float64, len(series))
 	for i := range series {
@@ -732,7 +853,7 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 			for i, values := range seriesValues {
 				glyph := " "
 				if bucket < len(values) && !math.IsNaN(values[bucket]) &&
-					values[bucket]/maxValue*float64(chartH) >= float64(row) {
+					int(math.Floor(math.Max(0, values[bucket])/maxValue*float64(chartH))) >= row {
 					glyph = "█"
 				}
 				line.WriteString(theme.SeriesAt(i).Render(glyph))
@@ -761,15 +882,61 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	series := extractTimeseries(st.records, st.entry.Tile.VisualizationSettings)
 	low, high, avg := -1, -1, -1
-	for i, s := range series {
-		name := strings.ToLower(s.name)
-		switch {
-		case low < 0 && (strings.Contains(name, "low") || strings.Contains(name, "min") || strings.Contains(name, "lo")):
+	vs := st.entry.Tile.VisualizationSettings
+	var lowerField, upperField string
+	var averageFields []string
+	if vs.ChartSettings != nil {
+		if cfg := vs.ChartSettings.BandChartSettings; cfg != nil {
+			lowerField, upperField = cfg.Lower, cfg.Upper
+		}
+		if mapping := vs.ChartSettings.FieldMapping; mapping != nil {
+			averageFields = mapping.LeftAxisValues
+			if lowerField == "" {
+				lowerField = mapping.Lower
+				if lowerField == "" {
+					lowerField = mapping.LowerField
+				}
+			}
+			if upperField == "" {
+				upperField = mapping.Upper
+				if upperField == "" {
+					upperField = mapping.UpperField
+				}
+			}
+		}
+	}
+	for i, item := range series {
+		field := dashboardSeriesField(item.name)
+		if lowerField != "" && strings.EqualFold(field, lowerField) {
 			low = i
-		case high < 0 && (strings.Contains(name, "high") || strings.Contains(name, "max") || strings.Contains(name, "hi")):
+		}
+		if upperField != "" && strings.EqualFold(field, upperField) {
 			high = i
-		case avg < 0 && (strings.Contains(name, "avg") || strings.Contains(name, "mean") || strings.Contains(name, "value")):
+		}
+		for _, candidate := range averageFields {
+			if strings.EqualFold(field, candidate) {
+				avg = i
+			}
+		}
+	}
+	for i, item := range series {
+		field := dashboardSeriesField(item.name)
+		if low < 0 && dashboardBandBoundName(field, true) {
+			low = i
+		}
+		if high < 0 && dashboardBandBoundName(field, false) {
+			high = i
+		}
+		if avg < 0 && dashboardAverageSeriesName(field) {
 			avg = i
+		}
+	}
+	if avg < 0 {
+		for i := range series {
+			if i != low && i != high {
+				avg = i
+				break
+			}
 		}
 	}
 	if low < 0 || high < 0 {
@@ -793,7 +960,7 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if maxValue <= minValue {
 		maxValue = minValue + 1
 	}
-	chartW := max(4, min(width-2, count))
+	chartW := max(4, width-2)
 	chartH := max(2, min(7, maxLines-2))
 	if !zoomed {
 		chartH = min(chartH, 4)
@@ -819,12 +986,63 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 				math.Abs(yValue-avgs[col]) <= (maxValue-minValue)/float64(max(2, chartH))*0.7 {
 				glyph = "█"
 			}
-			line.WriteString(theme.Chart.Render(glyph))
+			switch {
+			case glyph == "█" && avg >= 0:
+				line.WriteString(theme.SeriesAt(avg).Render(glyph))
+			case glyph == "▒":
+				line.WriteString(theme.SeriesAt(low).Render(glyph))
+			default:
+				line.WriteString(glyph)
+			}
 		}
 		out = append(out, line.String())
 	}
-	out = append(out, " "+theme.Dim.Render(series[low].name+" – "+series[high].name))
+	legend := series[low].name + " – " + series[high].name
+	if avg >= 0 {
+		legend += " · " + series[avg].name
+	}
+	out = append(out, " "+theme.Dim.Render(legend))
 	return clampLines(out, maxLines)
+}
+
+func dashboardSeriesField(name string) string {
+	if separator := strings.LastIndex(name, " · "); separator >= 0 {
+		return name[separator+len(" · "):]
+	}
+	return name
+}
+
+func dashboardBandBoundName(name string, lower bool) bool {
+	tokens := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return r == '_' || r == '.' || r == '-' || r == ' '
+	})
+	for _, token := range tokens {
+		if lower {
+			switch token {
+			case "lo", "low", "lower", "min", "minimum":
+				return true
+			}
+		} else {
+			switch token {
+			case "hi", "high", "upper", "max", "maximum":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func dashboardAverageSeriesName(name string) bool {
+	tokens := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return r == '_' || r == '.' || r == '-' || r == ' '
+	})
+	for _, token := range tokens {
+		switch token {
+		case "avg", "average", "mean", "value":
+			return true
+		}
+	}
+	return false
 }
 
 func recordDimensionLabel(rec map[string]any, vs catalog.DashboardVizSettings) string {
@@ -862,9 +1080,22 @@ func extractTimeframeLabels(rec map[string]any) (string, string) {
 	if !ok {
 		return "", ""
 	}
-	s := catalog.FormatTime(catalog.Str(tf, "start"))
-	e := catalog.FormatTime(catalog.Str(tf, "end"))
-	return s, e
+	return dashboardTimeframeAxisLabels(catalog.Str(tf, "start"), catalog.Str(tf, "end"))
+}
+
+func dashboardTimeframeAxisLabels(start, end string) (string, string) {
+	startTime, startErr := time.Parse(time.RFC3339Nano, start)
+	endTime, endErr := time.Parse(time.RFC3339Nano, end)
+	if startErr != nil || endErr != nil {
+		return start, end
+	}
+	startTime, endTime = startTime.Local(), endTime.Local()
+	showDate := endTime.Sub(startTime) > 24*time.Hour ||
+		startTime.Year() != endTime.Year() || startTime.YearDay() != endTime.YearDay()
+	if showDate {
+		return startTime.Format("Jan 02 15:04"), endTime.Format("Jan 02 15:04")
+	}
+	return startTime.Format("15:04"), endTime.Format("15:04")
 }
 
 func resampleSeries(vals []float64, target int) []float64 {
@@ -874,17 +1105,30 @@ func resampleSeries(vals []float64, target int) []float64 {
 	if target == 1 {
 		return []float64{vals[len(vals)-1]}
 	}
-	if len(vals) <= target {
-		return vals
+	if len(vals) == 1 {
+		out := make([]float64, target)
+		for i := range out {
+			out[i] = vals[0]
+		}
+		return out
 	}
 	out := make([]float64, target)
 	step := float64(len(vals)-1) / float64(target-1)
 	for i := range target {
-		idx := int(math.Round(float64(i) * step))
-		if idx >= len(vals) {
-			idx = len(vals) - 1
+		position := math.Min(float64(i)*step, float64(len(vals)-1))
+		lower := int(math.Floor(position))
+		upper := min(int(math.Ceil(position)), len(vals)-1)
+		if lower == upper {
+			out[i] = vals[lower]
+			continue
 		}
-		out[i] = vals[idx]
+		if math.IsNaN(vals[lower]) || math.IsNaN(vals[upper]) ||
+			math.IsInf(vals[lower], 0) || math.IsInf(vals[upper], 0) {
+			out[i] = math.NaN()
+			continue
+		}
+		fraction := position - float64(lower)
+		out[i] = vals[lower] + (vals[upper]-vals[lower])*fraction
 	}
 	return out
 }
@@ -904,6 +1148,24 @@ func seriesLastAvg(vals []float64) (lastV, avgV float64) {
 		avgV = sum / float64(count)
 	}
 	return lastV, avgV
+}
+
+func dashboardSeriesFirstLast(vals []float64) (first, last float64, ok bool) {
+	for _, value := range vals {
+		if !math.IsNaN(value) && !math.IsInf(value, 0) {
+			first, ok = value, true
+			break
+		}
+	}
+	if !ok {
+		return 0, 0, false
+	}
+	for i := len(vals) - 1; i >= 0; i-- {
+		if !math.IsNaN(vals[i]) && !math.IsInf(vals[i], 0) {
+			return first, vals[i], true
+		}
+	}
+	return 0, 0, false
 }
 
 // --- categoricalBarChart / pieChart / donutChart -----------------------------
@@ -1074,7 +1336,11 @@ func renderTableTile(st *tileRenderState, width, maxLines int, zoomed bool) []st
 			colW[i] = vs.Table.ColumnWidths[c]
 		}
 	}
-	fitColumnWidths(colW, avail)
+	if zoomed {
+		fitTableZoomColumnWidths(colW, avail)
+	} else {
+		fitColumnWidths(colW, avail)
+	}
 	hdrParts := make([]string, len(cols))
 	for i, c := range cols {
 		h := ansi.Truncate(strings.ToUpper(catalog.SafeText(c)), colW[i], "…")
@@ -1155,8 +1421,27 @@ func tableColumnsForTile(records []map[string]any, vs catalog.DashboardVizSettin
 			rest = append(rest, k)
 		}
 	}
-	sort.Strings(rest)
+	sort.Slice(rest, func(i, j int) bool {
+		iNumeric := dashboardTableNumericField(records, rest[i])
+		jNumeric := dashboardTableNumericField(records, rest[j])
+		if iNumeric != jNumeric {
+			return !iNumeric
+		}
+		return rest[i] < rest[j]
+	})
 	return append(cols, rest...)
+}
+
+func dashboardTableNumericField(records []map[string]any, field string) bool {
+	for _, record := range records {
+		if _, ok := dashToFloat(record[field]); ok {
+			return true
+		}
+		if values := dashFloatSeries(record[field]); len(values) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func markdownColumns(vs catalog.DashboardVizSettings) map[string]bool {
@@ -1178,6 +1463,11 @@ func formatTableCell(val any, col string, vs catalog.DashboardVizSettings, isMD 
 	if val == nil {
 		return "—"
 	}
+	if dashboardDurationField(col) {
+		if _, ok := dashToFloat(val); ok {
+			return catalog.FormatNs(val)
+		}
+	}
 	if vs.Table != nil && vs.Table.EnableSparklines {
 		if values := dashFloatSeries(val); len(values) > 1 {
 			return output.RenderColoredSparkline(values, min(12, max(4, len(values))))
@@ -1198,6 +1488,21 @@ func formatTableCell(val any, col string, vs catalog.DashboardVizSettings, isMD 
 		return catalog.SafeText(strings.ReplaceAll(s, "\n", " "))
 	}
 	return catalog.SafeText(catalog.FormatValue(val))
+}
+
+func dashboardDurationField(field string) bool {
+	field = strings.ToLower(strings.TrimSpace(field))
+	return field == "duration" || strings.HasSuffix(field, ".duration") ||
+		strings.HasSuffix(field, "_duration")
+}
+
+func dashboardRecordValue(field string, value any) string {
+	if dashboardDurationField(field) {
+		if _, ok := dashToFloat(value); ok {
+			return catalog.SafeText(catalog.FormatNs(value))
+		}
+	}
+	return catalog.SafeText(catalog.FormatValue(value))
 }
 
 func sortTableRecords(records []map[string]any, cfg *catalog.DashboardTableCfg) []map[string]any {
@@ -1252,12 +1557,45 @@ func fitColumnWidths(colW []int, avail int) {
 	}
 }
 
+func fitTableZoomColumnWidths(colW []int, avail int) {
+	if len(colW) == 0 {
+		return
+	}
+	if len(colW) == 1 {
+		colW[0] = max(4, avail)
+		return
+	}
+	last := len(colW) - 1
+	fitColumnWidths(colW[:last], avail-4)
+	used := 0
+	for _, width := range colW[:last] {
+		used += width
+	}
+	colW[last] = max(4, avail-used)
+}
+
 func padRight(s string, w int) string {
 	sw := ansi.StringWidth(s)
 	if sw >= w {
 		return s
 	}
 	return s + strings.Repeat(" ", w-sw)
+}
+
+func dashboardLabelWidth(labels []string, width int) int {
+	longest := 1
+	for _, label := range labels {
+		longest = max(longest, ansi.StringWidth(label))
+	}
+	return min(longest, max(1, width*2/5))
+}
+
+func dashboardValueWidth(values []string, width int) int {
+	longest := 1
+	for _, value := range values {
+		longest = max(longest, ansi.StringWidth(value))
+	}
+	return min(longest, max(1, min(10, width/3)))
 }
 
 // --- shared helpers ----------------------------------------------------------
@@ -1296,10 +1634,30 @@ func dashboardClass(class, text string) string {
 	return theme.Class(class, text)
 }
 
+func dashboardValueClass(class, text string, cfg *catalog.DashboardSingleValueCfg) string {
+	if cfg == nil || !strings.EqualFold(cfg.ColorThresholdTarget, "background") {
+		return dashboardClass(class, text)
+	}
+	style := theme.Badge.Foreground(theme.Ink)
+	switch strings.ToLower(class) {
+	case "crit", "err", "error":
+		style = style.Background(theme.Red)
+	case "warn":
+		style = style.Background(theme.Yellow)
+	case "ok":
+		style = style.Background(theme.Green)
+	default:
+		style = style.Background(theme.Accent)
+	}
+	return style.Render(text)
+}
+
 func evalDashboardColoring(coloring *catalog.DashboardColoring, field string, val any) (string, bool) {
 	if coloring == nil {
 		return "", false
 	}
+	var class string
+	matched := false
 	for _, rule := range coloring.ColorRules {
 		if rule.Field != "" && !strings.EqualFold(rule.Field, field) {
 			continue
@@ -1318,9 +1676,10 @@ func evalDashboardColoring(coloring *catalog.DashboardColoring, field string, va
 				}
 			}
 		}
-		return dashboardColorClass(strings.ToLower(color)), true
+		class = dashboardColorClass(strings.ToLower(color))
+		matched = true
 	}
-	return "", false
+	return class, matched
 }
 
 func dashboardColorClass(color string) string {

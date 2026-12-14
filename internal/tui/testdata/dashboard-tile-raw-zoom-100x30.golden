@@ -5,7 +5,7 @@
  [
    {
      "nested": {
-       "count": 2
+       "count": "2"
      },
      "service": "checkout"
    }

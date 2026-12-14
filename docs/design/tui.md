@@ -126,7 +126,8 @@ list — is [vision.md](vision.md).
 `:dashboards` lists saved documents; `enter` opens a read-only terminal view.
 The page is bespoke because a user-authored dashboard document is not a
 curated `Spec` ([ADR-0021](../adr/0021-read-only-dashboard-viewer.md)).
-Navigation stays in the document: `j/k` or `h/l` focuses tiles, `enter` zooms,
+Navigation stays in the document: `j/k` or `h/l` focuses tiles,
+`pgdn`/`pgup` or `ctrl+d`/`ctrl+u` pages through the grid, `enter` zooms,
 `esc` returns, `v` edits dashboard variables, `ctrl+q` reveals the selected
 tile's DQL, `c` copies its equivalent query command, and `o` opens the dashboard
 in the web UI. Data tiles use the generated DQL with resolved variables,

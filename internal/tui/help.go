@@ -73,6 +73,7 @@ func (h *helpOverlay) View(width, height int) string {
 		{"Dashboards", []keyHint{
 			{"enter / z", "zoom a tile; in zoom j/k scroll"},
 			{"j/k / h/l", "move tile focus"},
+			{"pgdn/pgup / ctrl+d/u", "page focus through the grid"},
 			{"v", "pick variables (code variables use defaults only)"},
 			{"ctrl+q", "reveal the focused tile's DQL"},
 			{"c", "copy tile DQL with its segment flags"},

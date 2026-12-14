@@ -95,8 +95,19 @@ func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catal
 	if len(items) > limit {
 		items = items[:max(1, limit-1)]
 	}
-	labelW := min(24, max(8, width/3))
-	barW := max(4, width-labelW-18)
+	labels := make([]string, 0, len(items)*max(1, len(fields)))
+	values := make([]string, 0, len(items)*max(1, len(fields)))
+	for _, item := range items {
+		for i, value := range item.values {
+			label := item.label
+			if len(item.values) > 1 && !strings.EqualFold(cfg.GroupMode, "stacked") {
+				label += " · " + fields[i]
+			}
+			labels = append(labels, label)
+			field := fields[min(i, len(fields)-1)]
+			values = append(values, catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, field)))
+		}
+	}
 	peak := 0.0
 	for _, item := range items {
 		sum := 0.0
@@ -108,6 +119,9 @@ func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catal
 	if peak == 0 {
 		peak = 1
 	}
+	labelW := dashboardLabelWidth(labels, width)
+	valueW := dashboardValueWidth(values, width)
+	barW := max(1, width-labelW-valueW-3)
 	stacked := strings.EqualFold(cfg.GroupMode, "stacked")
 	var out []string
 	for _, item := range items {
@@ -125,7 +139,8 @@ func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catal
 				remaining -= width
 				line += theme.SeriesAt(i).Render(strings.Repeat("█", width))
 			}
-			line += " " + theme.Number.Render(catalog.FormatDashboardNumber(total, findUnitOverride(vs.UnitsOverrides, fields[0])))
+			value := catalog.FormatDashboardNumber(total, findUnitOverride(vs.UnitsOverrides, fields[0]))
+			line += " " + theme.Number.Render(padRight(ansi.Truncate(value, valueW, "…"), valueW))
 			out = append(out, line)
 		} else {
 			for i, value := range item.values {
@@ -134,8 +149,9 @@ func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catal
 					fieldLabel = ansi.Truncate(item.label+" · "+fields[i], labelW, "…")
 				}
 				bar := theme.SeriesAt(i).Render(strings.Repeat("█", int(math.Round(math.Max(0, value)/peak*float64(barW)))))
+				valueText := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, fields[i]))
 				line := " " + padRight(fieldLabel, labelW) + " " + bar +
-					" " + theme.Number.Render(catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, fields[i])))
+					" " + theme.Number.Render(padRight(ansi.Truncate(valueText, valueW, "…"), valueW))
 				out = append(out, line)
 			}
 		}
@@ -304,16 +320,41 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 		total = 1
 	}
 	barW := max(6, min(60, width-4))
-	var bar strings.Builder
-	remaining := barW
+	widths := make([]int, len(items))
+	widthTotal := 0
 	for i, item := range items {
-		part := int(math.Round(item.value / total * float64(barW)))
-		if i == len(items)-1 {
-			part = remaining
+		widths[i] = int(math.Round(item.value / total * float64(barW)))
+		if item.value > 0 && widths[i] == 0 && barW >= len(items) {
+			widths[i] = 1
 		}
-		part = min(part, remaining)
-		remaining -= part
-		bar.WriteString(theme.SeriesAt(i).Render(strings.Repeat("█", part)))
+		widthTotal += widths[i]
+	}
+	for widthTotal > barW {
+		largest := -1
+		for i, width := range widths {
+			if width > 0 && (largest < 0 || width > widths[largest]) {
+				largest = i
+			}
+		}
+		if largest < 0 {
+			break
+		}
+		widths[largest]--
+		widthTotal--
+	}
+	if widthTotal < barW {
+		largest := 0
+		for i := 1; i < len(items); i++ {
+			if items[i].value > items[largest].value {
+				largest = i
+			}
+		}
+		widths[largest] += barW - widthTotal
+	}
+	var bar strings.Builder
+	patterns := []string{"█", "▓", "▒", "░"}
+	for i := range items {
+		bar.WriteString(theme.SeriesAt(i).Render(strings.Repeat(patterns[i%len(patterns)], widths[i])))
 	}
 	var out []string
 	if donut {
@@ -324,7 +365,15 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 		for i, item := range items {
 			label := ansi.Truncate(item.label, max(8, width/2), "…")
 			value := catalog.FormatDashboardNumber(item.value, findUnitOverride(vs.UnitsOverrides, valCol))
-			detail := fmt.Sprintf("%s (%.0f%%)", value, item.value/total*100)
+			pct := item.value / total * 100
+			percentage := fmt.Sprintf("%.1f%%", pct)
+			if pct >= 10 && math.Round(pct) == pct {
+				percentage = fmt.Sprintf("%.0f%%", pct)
+			}
+			if pct > 0 && pct < 0.1 {
+				percentage = "<0.1%"
+			}
+			detail := fmt.Sprintf("%s (%s)", value, percentage)
 			if strings.EqualFold(cfg.ValueType, "absolute") {
 				detail = value
 			}
@@ -370,13 +419,22 @@ func renderTopListTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	if maxValue == 0 {
 		maxValue = 1
 	}
-	barW := max(4, min(24, width/3))
-	nameW := max(4, width-barW-16)
+	names := make([]string, len(items))
+	values := make([]string, len(items))
+	for i, item := range items {
+		names[i] = item.name
+		values[i] = catalog.FormatDashboardNumber(item.value, findUnitOverride(st.entry.Tile.VisualizationSettings.UnitsOverrides, valCol))
+	}
+	nameW := dashboardLabelWidth(names, width)
+	valueW := dashboardValueWidth(values, width)
+	rankW := ansi.StringWidth(fmt.Sprintf("%d. ", len(items)))
+	barW := max(1, width-nameW-valueW-rankW-3)
 	var out []string
 	for i, item := range items {
 		bar := output.RenderGradientBar(math.Max(0, item.value), maxValue, barW)
-		out = append(out, fmt.Sprintf(" %d. %-*s %s %s", i+1, nameW, ansi.Truncate(item.name, nameW, "…"),
-			bar, theme.Number.Render(catalog.FormatDashboardNumber(item.value, findUnitOverride(st.entry.Tile.VisualizationSettings.UnitsOverrides, valCol)))))
+		name := padRight(ansi.Truncate(item.name, nameW, "…"), nameW)
+		value := padRight(ansi.Truncate(values[i], valueW, "…"), valueW)
+		out = append(out, fmt.Sprintf(" %d. %s %s %s", i+1, name, bar, theme.Number.Render(value)))
 	}
 	return out
 }
@@ -414,11 +472,15 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if math.IsInf(minValue, 1) {
 		minValue = 0
 	}
-	columns := max(1, width/18)
+	columns := max(1, width/24)
+	if zoomed {
+		columns = max(1, width/34)
+	}
 	limit := len(st.records)
 	if !zoomed {
 		limit = min(limit, maxLines*columns)
 	}
+	cellW := max(1, (width-1-(columns-1)*2)/columns)
 	var out []string
 	for start := 0; start < limit; start += columns {
 		end := min(limit, start+columns)
@@ -426,7 +488,10 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 		line.WriteByte(' ')
 		for i := start; i < end; i++ {
 			rec := st.records[i]
-			value, _ := dashToFloat(rec[valueField])
+			value, ok := dashToFloat(rec[valueField])
+			if !ok {
+				value = 0
+			}
 			labelParts := make([]string, 0, len(fields))
 			for _, field := range fields {
 				if cell, ok := rec[field]; ok && cell != nil {
@@ -437,7 +502,6 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 			if len(labelParts) > 0 {
 				label = strings.Join(labelParts, " · ")
 			}
-			cell := "⬢" + ansi.Truncate(label, 10, "…")
 			ratio := 0.0
 			if maxValue > minValue {
 				ratio = (value - minValue) / (maxValue - minValue)
@@ -452,8 +516,10 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 					palette = strings.ToLower(vs.Honeycomb.ColorPalette)
 				}
 				switch {
-				case strings.Contains(palette, "red-green") && ratio < .5:
+				case strings.Contains(palette, "red-green") && ratio < .25:
 					cls = "crit"
+				case strings.Contains(palette, "red-green") && ratio < .65:
+					cls = "warn"
 				case strings.Contains(palette, "red-green"):
 					cls = "ok"
 				case ratio >= .75:
@@ -464,7 +530,12 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 					cls = "ok"
 				}
 			}
-			line.WriteString(dashboardClass(cls, cell))
+			valueText := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField))
+			valueW := min(8, max(4, cellW/3))
+			labelW := max(1, cellW-valueW-4)
+			cell := "⬢" + ansi.Truncate(label, labelW, "…") + " " +
+				ansi.Truncate(valueText, valueW, "…")
+			line.WriteString(padRight(dashboardClass(cls, cell), cellW))
 			if i < end-1 {
 				line.WriteString("  ")
 			}

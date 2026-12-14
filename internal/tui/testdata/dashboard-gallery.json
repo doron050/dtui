@@ -42,7 +42,7 @@
       "editable": true,
       "input": "synthetic, staging",
       "defaultValue": [
-        "SYNTHETIC-ENV-ID*"
+        "3420b2ac-f1cf-4b24-b62d-61ba1ba8ed05*"
       ],
       "multiple": true
     },
@@ -88,7 +88,6 @@
   "tiles": {
     "1": {
       "type": "markdown",
-      "title": "Rich markdown",
       "description": "Synthetic markdown sample",
       "content": "# Synthetic dashboard\n\nA **bold** note with a [safe link](https://example.invalid).\n\n- first item\n- second item\n\n| field | value |\n|---|---|\n| source | synthetic |\n\n```text\nread-only sample\n```"
     },
@@ -133,7 +132,10 @@
       "visualization": "singleValue",
       "visualizationSettings": {
         "singleValue": {
-          "recordField": "value",
+          "recordField": "cpu",
+          "sparklineSettings": {
+            "isVisible": true
+          },
           "trend": {
             "trendType": "relative",
             "isVisible": true
@@ -149,22 +151,40 @@
       "visualizationSettings": {
         "singleValue": {
           "recordField": "errors",
-          "label": "errors"
+          "label": "errors",
+          "colorThresholdTarget": "background"
         },
-        "thresholds": [
+        "coloring": {
+          "colorRules": [
           {
             "field": "errors",
-            "rules": [
-              {
-                "comparator": "≥",
-                "value": 10,
-                "color": {
-                  "Default": "var(--dt-red, #c4233b)"
-                }
-              }
-            ]
+            "comparator": "≥",
+            "value": 0,
+            "colorMode": "custom-color",
+            "customColor": {
+              "Default": "var(--dt-colors-charts-status-ideal-default, #2f6863)"
+            }
+          },
+          {
+            "field": "errors",
+            "comparator": "≥",
+            "value": 5,
+            "colorMode": "custom-color",
+            "customColor": {
+              "Default": "var(--dt-colors-charts-status-warning-default, #eca440)"
+            }
+          },
+          {
+            "field": "errors",
+            "comparator": "≥",
+            "value": 50,
+            "colorMode": "custom-color",
+            "customColor": {
+              "Default": "var(--dt-colors-charts-status-critical-default, #c4233b)"
+            }
           }
-        ]
+          ]
+        }
       }
     },
     "6": {
@@ -173,6 +193,9 @@
       "query": "fetch synthetic.dashboard | filter tile == \"meter-custom\"",
       "visualization": "meterBar",
       "visualizationSettings": {
+        "label": {
+          "label": "ERROR+WARN of all"
+        },
         "dataMapping": {
           "value": "value"
         },
@@ -194,6 +217,9 @@
       "query": "fetch synthetic.dashboard | filter tile == \"meter-field\"",
       "visualization": "meterBar",
       "visualizationSettings": {
+        "label": {
+          "label": "races finished"
+        },
         "dataMapping": {
           "value": "value",
           "minDataField": "floor",
@@ -215,6 +241,22 @@
       "query": "fetch synthetic.dashboard | filter tile == \"gauge\"",
       "visualization": "gauge",
       "visualizationSettings": {
+        "label": {
+          "label": "of 100 %"
+        },
+        "dataMapping": {
+          "value": "value"
+        },
+        "valueBoundaries": {
+          "min": {
+            "mode": "custom",
+            "value": 0
+          },
+          "max": {
+            "mode": "custom",
+            "value": 100
+          }
+        },
         "unitsOverrides": [
           {
             "identifier": "value",
@@ -263,10 +305,12 @@
         "chartSettings": {
           "fieldMapping": {
             "leftAxisValues": [
-              "duration_min",
-              "duration_avg",
-              "duration_max"
+              "avg"
             ]
+          },
+          "bandChartSettings": {
+            "lower": "lo",
+            "upper": "hi"
           }
         }
       }
@@ -359,7 +403,7 @@
         "chartSettings": {
           "circleChartSettings": {
             "groupingThresholdType": "relative",
-            "groupingThresholdValue": 15,
+            "groupingThresholdValue": 0,
             "valueType": "relative"
           }
         }
@@ -373,6 +417,8 @@
       "visualizationSettings": {
         "chartSettings": {
           "circleChartSettings": {
+            "groupingThresholdType": "relative",
+            "groupingThresholdValue": 15,
             "valueType": "absolute"
           }
         }
@@ -446,9 +492,9 @@
       "visualization": "heatmap",
       "visualizationSettings": {
         "dataMapping": {
-          "x": "bucket",
-          "y": "service",
-          "bucketValue": "count"
+          "xAxis": "hour",
+          "yAxis": "loglevel",
+          "value": "c"
         }
       }
     },
@@ -465,15 +511,15 @@
       "visualization": "scatterplot",
       "visualizationSettings": {
         "dataMapping": {
-          "x": "latency",
-          "y": "requests"
+          "xAxis": "c",
+          "yAxis": "avg_ms"
         },
         "axes": {
           "xAxis": {
-            "label": "latency ms"
+            "label": "spans"
           },
           "yAxis": {
-            "label": "requests",
+            "label": "avg ms",
             "min": {
               "mode": "custom",
               "value": 0
@@ -502,7 +548,7 @@
       "visualizationSettings": {
         "dataMapping": {
           "countryCode": "country",
-          "dimension": "service",
+          "dimension": "users",
           "displayedFields": [
             "country",
             "requests"
@@ -517,11 +563,10 @@
       "visualization": "dotMap",
       "visualizationSettings": {
         "dataMapping": {
-          "dimension": "service",
-          "latitude": "lat",
-          "longitude": "lon",
+          "latitude": "latitude",
+          "longitude": "longitude",
           "displayedFields": [
-            "service"
+            "city"
           ]
         }
       }
@@ -533,10 +578,12 @@
       "visualization": "bubbleMap",
       "visualizationSettings": {
         "dataMapping": {
-          "dimension": "service",
-          "latitude": "lat",
-          "longitude": "lon",
-          "radius": "requests"
+          "latitude": "latitude",
+          "longitude": "longitude",
+          "radius": "users",
+          "displayedFields": [
+            "city"
+          ]
         }
       }
     },
@@ -547,10 +594,9 @@
       "visualization": "connectionMap",
       "visualizationSettings": {
         "dataMapping": {
-          "displayedFields": [
-            "from",
-            "to"
-          ]
+          "value": "flights",
+          "latitudes": "latitudes",
+          "longitudes": "longitudes"
         }
       }
     },
@@ -563,43 +609,34 @@
         "table": {
           "rowDensity": "compact",
           "enableSparklines": true,
-          "hiddenColumns": [
-            [
-              "secret"
-            ]
-          ],
-          "columnWidths": {
-            "service": 14,
-            "requests": 10
-          },
           "columnOrder": [
-            "[\"service\"]",
-            "[\"requests\"]",
-            "[\"description\"]",
-            "[\"trend\"]"
+        "[\"loglevel\"]",
+        "[\"timestamp\"]",
+        "[\"count\"]",
+        "[\"duration\"]",
+        "[\"content\"]"
           ],
           "sortBy": {
-            "field": "requests",
+            "field": "count",
             "direction": "desc"
-          },
-          "columnTypeOverrides": [
-            {
-              "fields": [
-                "description"
-              ],
-              "value": "markdown"
-            }
-          ]
+          }
         },
         "thresholds": [
           {
-            "field": "requests",
+            "field": "loglevel",
             "rules": [
               {
-                "comparator": "≥",
-                "value": 30,
+                "comparator": "=",
+                "value": "ERROR",
                 "color": {
                   "Default": "#c4233b"
+                }
+              },
+              {
+                "comparator": "=",
+                "value": "WARN",
+                "color": {
+                  "Default": "#eca440"
                 }
               }
             ]
@@ -739,52 +776,52 @@
   },
   "layouts": {
     "1": { "x": 0, "y": 0, "w": 24, "h": 3 },
-    "2": { "x": 0, "y": 3, "w": 24, "h": 3 },
-    "3": { "x": 0, "y": 6, "w": 24, "h": 3 },
-    "4": { "x": 0, "y": 9, "w": 24, "h": 3 },
-    "5": { "x": 0, "y": 12, "w": 24, "h": 3 },
-    "6": { "x": 0, "y": 15, "w": 24, "h": 3 },
-    "7": { "x": 0, "y": 18, "w": 24, "h": 3 },
-    "8": { "x": 0, "y": 21, "w": 24, "h": 3 },
-    "9": { "x": 0, "y": 24, "w": 24, "h": 4 },
-    "10": { "x": 0, "y": 28, "w": 24, "h": 4 },
-    "11": { "x": 0, "y": 32, "w": 24, "h": 4 },
-    "12": { "x": 0, "y": 36, "w": 24, "h": 4 },
-    "13": { "x": 0, "y": 40, "w": 24, "h": 4 },
-    "14": { "x": 0, "y": 44, "w": 24, "h": 4 },
-    "15": { "x": 0, "y": 48, "w": 24, "h": 4 },
-    "16": { "x": 0, "y": 52, "w": 24, "h": 4 },
-    "17": { "x": 0, "y": 56, "w": 24, "h": 4 },
-    "18": { "x": 0, "y": 60, "w": 24, "h": 4 },
-    "19": { "x": 0, "y": 64, "w": 24, "h": 4 },
-    "20": { "x": 0, "y": 68, "w": 24, "h": 4 },
-    "21": { "x": 0, "y": 72, "w": 24, "h": 4 },
-    "22": { "x": 0, "y": 76, "w": 24, "h": 4 },
-    "23": { "x": 0, "y": 80, "w": 24, "h": 4 },
-    "24": { "x": 0, "y": 84, "w": 24, "h": 4 },
-    "25": { "x": 0, "y": 88, "w": 24, "h": 4 },
-    "26": { "x": 0, "y": 92, "w": 24, "h": 4 },
-    "27": { "x": 0, "y": 96, "w": 24, "h": 4 },
-    "28": { "x": 0, "y": 100, "w": 24, "h": 4 },
-    "29": { "x": 0, "y": 104, "w": 24, "h": 4 },
-    "30": { "x": 0, "y": 108, "w": 24, "h": 4 },
-    "31": { "x": 0, "y": 112, "w": 24, "h": 4 },
-    "32": { "x": 0, "y": 116, "w": 24, "h": 4 },
-    "33": { "x": 0, "y": 120, "w": 24, "h": 4 },
-    "34": { "x": 0, "y": 124, "w": 24, "h": 4 },
-    "35": { "x": 0, "y": 128, "w": 24, "h": 3 },
-    "36": { "x": 0, "y": 131, "w": 24, "h": 3 },
-    "37": { "x": 0, "y": 134, "w": 24, "h": 3 },
-    "38": { "x": 0, "y": 137, "w": 24, "h": 3 },
-    "39": { "x": 0, "y": 140, "w": 24, "h": 3 },
-    "40": { "x": 0, "y": 143, "w": 24, "h": 4 },
-    "41": { "x": 0, "y": 147, "w": 24, "h": 3 },
-    "42": { "x": 0, "y": 150, "w": 24, "h": 3 },
-    "43": { "x": 0, "y": 153, "w": 24, "h": 3 },
-    "44": { "x": 0, "y": 156, "w": 24, "h": 3 },
-    "45": { "x": 0, "y": 159, "w": 24, "h": 3 },
-    "46": { "x": 0, "y": 162, "w": 24, "h": 3 },
-    "47": { "x": 0, "y": 165, "w": 24, "h": 3 },
-    "48": { "x": 0, "y": 168, "w": 24, "h": 4 }
+    "2": { "x": 0, "y": 3, "w": 6, "h": 4 },
+    "3": { "x": 6, "y": 3, "w": 6, "h": 4 },
+    "4": { "x": 12, "y": 3, "w": 6, "h": 4 },
+    "5": { "x": 18, "y": 3, "w": 6, "h": 4 },
+    "6": { "x": 0, "y": 7, "w": 12, "h": 3 },
+    "7": { "x": 12, "y": 7, "w": 12, "h": 3 },
+    "8": { "x": 0, "y": 10, "w": 12, "h": 6 },
+    "9": { "x": 12, "y": 10, "w": 12, "h": 6 },
+    "10": { "x": 0, "y": 16, "w": 12, "h": 6 },
+    "11": { "x": 12, "y": 16, "w": 12, "h": 6 },
+    "12": { "x": 0, "y": 22, "w": 8, "h": 6 },
+    "13": { "x": 8, "y": 22, "w": 8, "h": 6 },
+    "14": { "x": 16, "y": 22, "w": 8, "h": 6 },
+    "15": { "x": 0, "y": 28, "w": 8, "h": 6 },
+    "16": { "x": 8, "y": 28, "w": 8, "h": 6 },
+    "17": { "x": 16, "y": 28, "w": 8, "h": 6 },
+    "18": { "x": 0, "y": 34, "w": 16, "h": 8 },
+    "19": { "x": 16, "y": 34, "w": 8, "h": 8 },
+    "20": { "x": 0, "y": 42, "w": 8, "h": 6 },
+    "21": { "x": 8, "y": 42, "w": 8, "h": 6 },
+    "22": { "x": 16, "y": 42, "w": 8, "h": 6 },
+    "23": { "x": 0, "y": 48, "w": 12, "h": 6 },
+    "24": { "x": 12, "y": 48, "w": 12, "h": 6 },
+    "25": { "x": 0, "y": 54, "w": 12, "h": 6 },
+    "26": { "x": 12, "y": 54, "w": 12, "h": 6 },
+    "27": { "x": 0, "y": 60, "w": 6, "h": 6 },
+    "28": { "x": 6, "y": 60, "w": 6, "h": 6 },
+    "29": { "x": 12, "y": 60, "w": 6, "h": 6 },
+    "30": { "x": 18, "y": 60, "w": 6, "h": 6 },
+    "31": { "x": 0, "y": 66, "w": 6, "h": 4 },
+    "32": { "x": 6, "y": 66, "w": 6, "h": 4 },
+    "33": { "x": 12, "y": 66, "w": 6, "h": 4 },
+    "34": { "x": 18, "y": 66, "w": 6, "h": 4 },
+    "35": { "x": 0, "y": 70, "w": 8, "h": 5 },
+    "36": { "x": 8, "y": 70, "w": 8, "h": 5 },
+    "37": { "x": 16, "y": 70, "w": 8, "h": 5 },
+    "38": { "x": 0, "y": 75, "w": 8, "h": 5 },
+    "39": { "x": 8, "y": 75, "w": 8, "h": 5 },
+    "40": { "x": 16, "y": 75, "w": 8, "h": 5 },
+    "41": { "x": 0, "y": 80, "w": 8, "h": 4 },
+    "42": { "x": 8, "y": 80, "w": 8, "h": 4 },
+    "43": { "x": 16, "y": 80, "w": 8, "h": 4 },
+    "44": { "x": 0, "y": 84, "w": 8, "h": 4 },
+    "45": { "x": 8, "y": 84, "w": 8, "h": 4 },
+    "46": { "x": 16, "y": 84, "w": 8, "h": 4 },
+    "47": { "x": 0, "y": 88, "w": 8, "h": 4 },
+    "48": { "x": 8, "y": 88, "w": 8, "h": 4 }
   }
 }
