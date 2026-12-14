@@ -292,21 +292,23 @@ pod → workload → namespace → the sibling workload that's actually broken.
 | `r` / `R` | refresh now / cycle auto-refresh (off/10s/30s/60s) |
 | `ctrl-q` | **reveal query** — open the current view's generated DQL in the query escape hatch |
 | `c` | copy the equivalent dtctl command for the current view |
-| `I` / `:investigate` | preview a handoff on supported views; use `alt+i` while typing a DQL draft. In the preview, `y` copies, `o` / `O` opens Claude Code, and `esc` cancels |
+| `I` / `:investigate` | native terminal only: preview a handoff on supported views; use `alt+i` while typing a DQL draft. In the preview, `y` copies, `o` / `O` prefills Claude Code, and `esc` cancels |
 | `?` | help overlay (all bindings, per-view) |
 
-**External investigation.** The preview contains bounded identifiers and
+**External investigation (native terminal only).** The preview contains bounded identifiers and
 summary fields, the tenant host and dtctl context, and, where applicable, the
 time window, segment IDs, and scoped DQL. It does not attach credentials, full
 records, or log bodies. Generated table DQL is omitted if search, facet, or
-pattern literals could disclose record values. User-authored DQL is previewed
-as entered, so review its literals before sharing. Scroll to review the whole
+pattern literals could disclose record values. The DQL editor and results
+start with metadata only. Press `d` in the preview to explicitly include
+the verbatim query (including literals and comments), or press it again to
+exclude the query. Scroll to review the whole
 prompt before copying or opening. Claude Code's
 [`claude-cli://` handler](https://code.claude.com/docs/en/deep-links) must be
 registered on a desktop that can open external links; Claude Code prefills the
 prompt without submitting it. From a remote terminal, copy the prompt and
-paste it into Codex, Gemini CLI, or another agent on your own desktop. Outside the preview, `o` still
-opens the Dynatrace UI. The handoff does not start a query or configure an agent;
+paste it into Codex, Gemini CLI, or another agent on your own desktop.
+Outside the preview, `o` still opens the Dynatrace UI. The handoff does not start a query or configure an agent;
 use a read-only dtctl context for follow-up queries.
 
 | Surface | Handoff and rationale |
@@ -314,7 +316,7 @@ use a read-only dtctl context for follow-up queries.
 | Davis Problems, including detail and evidence tabs | Start from the incident IDs, incident window, and affected entities instead of an individual evidence record. |
 | Traces and waterfall | Start from the trace ID, selected span summary, and trace time window. |
 | Logs (including raw reader and agent logs), log patterns, events, and business events | Share only correlation fields and time scope. Pattern rows share the match count, not example lines or pattern text. |
-| DQL editor and results | Share the draft or last submitted DQL, respectively, without attaching result records or the global timeframe. |
+| DQL editor and results | Share metadata by default. Opt in to including the draft or last submitted DQL, respectively. No result records or global timeframe are attached. |
 | Service, host, process, Kubernetes, cloud, frontend, database, GenAI, and generic entity views | Entity identity anchors follow-up; entity pages can include the active tab's selection and scope. |
 | Smartscape and relations | Share the selected node and starting node where applicable. The type census has no selected entity and does not offer a handoff. |
 | RUM sessions, event rows, and timeline | Share session/trace identifiers and limited timing or type metadata, not user identifiers, page URLs, or event payloads. |
