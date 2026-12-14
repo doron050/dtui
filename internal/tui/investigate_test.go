@@ -228,6 +228,24 @@ func TestInvestigationNarrowTerminalBlocksSharing(t *testing.T) {
 	}
 }
 
+func TestInvestigationOneLinePreviewCanBeReviewedAndCopied(t *testing.T) {
+	a := testApp(t, "traces")
+	seedRows(t, a, []map[string]any{{"trace.id": "test-trace"}})
+	prompt := assertInvestigation(t, a, "test-trace")
+	p := overlayAs[*investigationPicker](t, a)
+	a.Update(tea.WindowSizeMsg{Width: 24, Height: 12})
+	frame := ansi.Strip(a.View())
+	if !strings.Contains(frame, "Prompt lines 1–1 of ") || !strings.Contains(frame, "copy prompt") {
+		t.Fatalf("expected a one-line preview with copy available:\n%s", frame)
+	}
+	var copied string
+	p.copyPrompt = func(s string) { copied = s }
+	press(a, key("y"))
+	if copied != prompt {
+		t.Fatal("one-line preview did not copy the reviewed prompt")
+	}
+}
+
 func TestInvestigationSignalSourceOmitsDisplayName(t *testing.T) {
 	for _, tt := range []struct{ view, source string }{
 		{"logs", "/var/log/test-synthetic-secret/private.log"},
@@ -310,6 +328,29 @@ func TestInvestigationCatalogSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInvestigationFilteredTableWithholdsDQL(t *testing.T) {
+	for _, filter := range []struct {
+		name string
+		set  func(*tableView)
+	}{
+		{"search", func(v *tableView) { v.searches = []string{"private-search"} }},
+		{"facet", func(v *tableView) { v.facets = []catalog.Facet{{Field: "test.field", Value: "private-facet"}} }},
+	} {
+		t.Run(filter.name, func(t *testing.T) {
+			a := testApp(t, "logs")
+			seedRows(t, a, []map[string]any{{"trace_id": "test-trace"}})
+			filter.set(a.top().(*tableView))
+			prompt := assertInvestigation(t, a, `trace_id: "test-trace"`, "The table's DQL is omitted")
+			if strings.Contains(prompt, "private-") || strings.Contains(prompt, investigationDQLHeader) {
+				t.Fatal("a filter literal leaked into the prompt")
+			}
+		})
+	}
+	a := testApp(t, "patterns")
+	seedRows(t, a, []map[string]any{{"numberOfMatches": 2}})
+	assertInvestigation(t, a, "Match count only; the expression and example lines are not shared.")
 }
 
 func TestInvestigationSelectionScope(t *testing.T) {
@@ -641,5 +682,86 @@ func TestInvestigationPromptBoundsAndPrivacy(t *testing.T) {
 	i = investigation{kind: "DQL editor draft", query: "fetch logs\x1b[2J"}
 	if prompt := i.prompt("", ""); strings.ContainsRune(prompt, '\x1b') || !strings.Contains(prompt, "Scoped DQL omitted") {
 		t.Error("an unpreviewable query with control characters should be omitted")
+	}
+}
+
+func TestInvestigationTextByteLimit(t *testing.T) {
+	for _, tt := range []struct {
+		text, want string
+		limit      int
+	}{
+		{"abcd", "abcd", 4},
+		{"abcdefg", "abc…", 6},
+		{"a🙂long", "a…", 6},
+	} {
+		if got := investigationText(tt.text, tt.limit); got != tt.want {
+			t.Errorf("investigationText(%q, %d) = %q, want %q", tt.text, tt.limit, got, tt.want)
+		}
+	}
+}
+
+func TestInvestigationSegmentPromptLimits(t *testing.T) {
+	atLimit := strings.Repeat("s", 126)
+	i := investigation{kind: "logs"}
+	for range 7 {
+		i.segmentIDs = append(i.segmentIDs, atLimit)
+	}
+	fitsBudget := strings.Repeat("t", 94)
+	i.segmentIDs = append(i.segmentIDs, fitsBudget, "over-budget")
+	prompt := i.prompt("", "")
+	if strings.Count(prompt, "Active Grail segment ID:") != 8 || !strings.Contains(prompt, fitsBudget) ||
+		strings.Contains(prompt, "over-budget") || !strings.Contains(prompt, "segment scope is incomplete") {
+		t.Fatalf("wrong cumulative segment limit: %s", prompt)
+	}
+	i.segmentIDs = []string{atLimit + "x", "after-omission"}
+	prompt = i.prompt("", "")
+	if strings.Contains(prompt, "Active Grail segment ID:") || !strings.Contains(prompt, "segment scope is incomplete") {
+		t.Fatalf("wrong limit for a single segment ID: %s", prompt)
+	}
+}
+
+func TestInvestigationPromptExactBudget(t *testing.T) {
+	i := investigation{kind: "logs"}
+	metadata := i.prompt("", "")
+	i.query = strings.Repeat("q", investigationPromptLimit-len(metadata)-len(investigationDQLHeader)-1)
+	if prompt := i.prompt("", ""); len(prompt) != investigationPromptLimit || !strings.HasSuffix(prompt, investigationDQLHeader+i.query) {
+		t.Fatal("a complete query that fits exactly should be shared")
+	}
+	i.query += "q"
+	if prompt := i.prompt("", ""); strings.Contains(prompt, investigationDQLHeader) || !strings.Contains(prompt, "Scoped DQL omitted") {
+		t.Fatal("a query one byte over budget should be omitted")
+	}
+	i.query = ""
+	for range 40 {
+		i.fields = append(i.fields, investigationField{label: "Fact", value: strings.Repeat("x", 160)})
+	}
+	if prompt := i.prompt("", ""); len(prompt) != investigationPromptLimit || !strings.HasSuffix(prompt, "Scoped DQL omitted; use the scope and identifiers above.") {
+		t.Fatal("oversize metadata should leave room for the omission notice")
+	}
+}
+
+func TestInvestigationTraceAndProblemIDBounds(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		limit int
+		setID func(string) investigation
+	}{
+		{"trace", 96, func(id string) investigation { return investigation{traceID: id} }},
+		{"problem", 128, func(id string) investigation {
+			return investigation{problem: map[string]any{"event.id": id}, affected: make([]catalog.Entity, 5)}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			id := strings.Repeat("a", tt.limit)
+			prompt := tt.setID(id).prompt("", "")
+			if !strings.Contains(prompt, investigationDQLHeader) || !strings.Contains(prompt, id) ||
+				strings.Contains(prompt, "Affected entities omitted") {
+				t.Fatal("an exact-limit ID should retain scoped DQL and exact-limit entities should not report omissions")
+			}
+			prompt = tt.setID(id+"a").prompt("", "")
+			if strings.Contains(prompt, investigationDQLHeader) || !strings.Contains(prompt, "Scoped DQL omitted") {
+				t.Fatal("an overlong ID should not be used to generate a query")
+			}
+		})
 	}
 }
