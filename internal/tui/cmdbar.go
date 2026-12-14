@@ -36,6 +36,7 @@ var bespokeSpecs = []*catalog.Spec{
 	{Name: "segments", Aliases: []string{"seg"}, Desc: "Filter segments — global DQL scope"},
 	{Name: "ctx", Aliases: []string{"context"}, Desc: "Switch dtctl context (session-local)"},
 	{Name: "preset", Desc: "Saved facet presets — list, or :preset <name>"},
+	{Name: "investigate", Desc: "Preview an AI handoff for the current investigation"},
 }
 
 // openCmdPalette shows the command bar (':').
@@ -119,6 +120,8 @@ func (p *cmdPalette) HandleKey(msg tea.KeyMsg) tea.Cmd {
 			return a.switchContext(arg)
 		case "preset":
 			return a.applyNamedPreset(arg)
+		case "investigate":
+			return a.openInvestigation()
 		}
 		// Honor the highlighted match (WYSIWYG): the picker shows what enter
 		// opens. An exact name/alias Lookup is only the fallback for a token
@@ -164,6 +167,8 @@ func (a *app) openSpec(spec *catalog.Spec, arg string) tea.Cmd {
 		return a.switchContext(arg)
 	case "preset":
 		return a.applyNamedPreset(arg)
+	case "investigate":
+		return a.openInvestigation()
 	}
 	return a.jumpTo(spec.Name, arg)
 }

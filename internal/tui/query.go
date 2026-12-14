@@ -120,6 +120,7 @@ func (v *queryView) Echo() string {
 func (v *queryView) Hints() []keyHint {
 	if v.editing {
 		hints := []keyHint{{"enter", "run"}, {"ctrl+j", "newline"}, {"tab", "results"}}
+		hints = append(hints, keyHint{"alt+i", "investigate draft"})
 		if len(v.hist.queries) > 0 {
 			hints = append(hints, keyHint{"ctrl+p/n", "history"})
 		}
