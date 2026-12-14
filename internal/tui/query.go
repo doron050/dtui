@@ -7,6 +7,8 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Dynatrace/dtctl/pkg/exec"
+
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
@@ -16,11 +18,13 @@ import (
 // Its main entrance is reveal-query — every curated view hands its generated
 // DQL here for inspection and tweaking, which makes the TUI a DQL teacher.
 type queryView struct {
-	ds      *dataSource
-	editor  textarea.Model
-	results *tableView
-	current string // last-submitted DQL
-	editing bool
+	ds          *dataSource
+	editor      textarea.Model
+	results     *tableView
+	current     string // last-submitted DQL
+	editing     bool
+	segments    []exec.FilterSegmentRef
+	segmentsSet bool
 
 	// hist walks previously submitted queries (ctrl+p / ctrl+n while
 	// editing); histIdx is the recalled entry (-1 = the live draft, stashed
@@ -114,7 +118,23 @@ func (v *queryView) Echo() string {
 	if v.current == "" {
 		return ""
 	}
+	if v.segmentsSet {
+		return v.ds.echoQueryWithSegments(v.current, v.segments)
+	}
 	return v.results.Echo()
+}
+
+func (v *queryView) setQuerySegments(segments []exec.FilterSegmentRef) {
+	v.segments = append([]exec.FilterSegmentRef(nil), segments...)
+	for i := range v.segments {
+		v.segments[i].Variables = append([]exec.FilterSegmentVariable(nil), segments[i].Variables...)
+		for j := range v.segments[i].Variables {
+			v.segments[i].Variables[j].Values = append([]string(nil), segments[i].Variables[j].Values...)
+		}
+	}
+	v.segmentsSet = true
+	opts := queryOpts{segments: v.segments, segmentsSet: true}
+	v.results.queryOptions = &opts
 }
 
 func (v *queryView) Hints() []keyHint {

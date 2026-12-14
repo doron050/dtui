@@ -1,0 +1,478 @@
+package tui
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/Dynatrace/dtctl/pkg/output"
+	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
+	"github.com/dynatrace-oss/dtui/internal/tui/theme"
+)
+
+type dashboardCategory struct {
+	label  string
+	values []float64
+}
+
+func renderCategoricalBarTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
+	categories, fields := dashboardCategories(st)
+	if len(categories) == 0 || len(fields) == 0 {
+		return renderTableTile(st, width, maxLines, zoomed)
+	}
+	cfg := st.entry.Tile.VisualizationSettings.ChartSettings
+	settings := catalog.DashboardCategoricalChartCfg{}
+	if cfg != nil && cfg.CategoricalBarChartSettings != nil {
+		settings = *cfg.CategoricalBarChartSettings
+	}
+	if strings.EqualFold(settings.Layout, "vertical") {
+		return renderCategoricalColumns(categories, fields, settings, st.entry.Tile.VisualizationSettings, width, maxLines, zoomed)
+	}
+	return renderCategoricalBars(categories, fields, settings, st.entry.Tile.VisualizationSettings, width, maxLines, zoomed)
+}
+
+func dashboardCategories(st *tileRenderState) ([]dashboardCategory, []string) {
+	if len(st.records) == 0 {
+		return nil, nil
+	}
+	vs := st.entry.Tile.VisualizationSettings
+	var categories, fields []string
+	if vs.ChartSettings != nil && vs.ChartSettings.CategoricalBarChartSettings != nil {
+		cfg := vs.ChartSettings.CategoricalBarChartSettings
+		categories = append(categories, cfg.CategoryAxis...)
+		fields = append(fields, cfg.ValueAxis...)
+	}
+	first := st.records[0]
+	if len(categories) == 0 && vs.DataMapping != nil {
+		categories = append(categories, vs.DataMapping.DisplayedFields...)
+	}
+	if len(categories) == 0 {
+		for _, key := range sortedKeys(first) {
+			if _, ok := dashToFloat(first[key]); !ok {
+				if _, arr := first[key].([]any); !arr {
+					if _, obj := first[key].(map[string]any); !obj && key != "timeframe" && key != "interval" {
+						categories = append(categories, key)
+					}
+				}
+			}
+		}
+	}
+	if len(fields) == 0 {
+		for _, key := range sortedKeys(first) {
+			if _, ok := dashToFloat(first[key]); ok {
+				fields = append(fields, key)
+			}
+		}
+	}
+	items := make([]dashboardCategory, 0, len(st.records))
+	for _, rec := range st.records {
+		parts := make([]string, 0, len(categories))
+		for _, key := range categories {
+			if value, ok := rec[key]; ok && value != nil {
+				parts = append(parts, catalog.SafeText(catalog.FormatValue(value)))
+			}
+		}
+		if len(parts) == 0 {
+			parts = []string{"—"}
+		}
+		values := make([]float64, len(fields))
+		for i, key := range fields {
+			values[i], _ = dashToFloat(rec[key])
+		}
+		items = append(items, dashboardCategory{label: strings.Join(parts, " · "), values: values})
+	}
+	return items, fields
+}
+
+func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catalog.DashboardCategoricalChartCfg, vs catalog.DashboardVizSettings, width, maxLines int, zoomed bool) []string {
+	limit := maxLines
+	if !zoomed {
+		limit = min(limit, 8)
+	}
+	if len(items) > limit {
+		items = items[:max(1, limit-1)]
+	}
+	labelW := min(24, max(8, width/3))
+	barW := max(4, width-labelW-18)
+	peak := 0.0
+	for _, item := range items {
+		sum := 0.0
+		for _, value := range item.values {
+			sum += math.Max(0, value)
+		}
+		peak = math.Max(peak, sum)
+	}
+	if peak == 0 {
+		peak = 1
+	}
+	stacked := strings.EqualFold(cfg.GroupMode, "stacked")
+	var out []string
+	for _, item := range items {
+		label := ansi.Truncate(item.label, labelW, "…")
+		total := 0.0
+		for _, value := range item.values {
+			total += math.Max(0, value)
+		}
+		if stacked && len(item.values) > 1 {
+			line := " " + padRight(label, labelW) + " "
+			remaining := int(math.Round(total / peak * float64(barW)))
+			for i, value := range item.values {
+				width := int(math.Round(math.Max(0, value) / peak * float64(barW)))
+				width = min(width, remaining)
+				remaining -= width
+				line += theme.SeriesAt(i).Render(strings.Repeat("█", width))
+			}
+			line += " " + theme.Number.Render(catalog.FormatDashboardNumber(total, findUnitOverride(vs.UnitsOverrides, fields[0])))
+			out = append(out, line)
+		} else {
+			for i, value := range item.values {
+				fieldLabel := label
+				if len(item.values) > 1 {
+					fieldLabel = ansi.Truncate(item.label+" · "+fields[i], labelW, "…")
+				}
+				bar := theme.SeriesAt(i).Render(strings.Repeat("█", int(math.Round(math.Max(0, value)/peak*float64(barW)))))
+				line := " " + padRight(fieldLabel, labelW) + " " + bar +
+					" " + theme.Number.Render(catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, fields[i])))
+				out = append(out, line)
+			}
+		}
+	}
+	if len(fields) > 1 {
+		out = append(out, dashboardSeriesLegend(fields, width))
+	}
+	if cfg.CategoryAxisLabel != "" {
+		out = append([]string{" " + theme.Dim.Render(catalog.SafeText(cfg.CategoryAxisLabel))}, out...)
+	}
+	if cfg.ValueAxisLabel != "" {
+		out = append(out, " "+theme.Dim.Render(catalog.SafeText(cfg.ValueAxisLabel)))
+	}
+	return clampLines(out, maxLines)
+}
+
+func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg catalog.DashboardCategoricalChartCfg, vs catalog.DashboardVizSettings, width, maxLines int, zoomed bool) []string {
+	if len(items) > width/4 {
+		items = items[:max(1, width/4)]
+	}
+	chartH := max(2, min(7, maxLines-2))
+	if !zoomed {
+		chartH = min(chartH, 5)
+	}
+	stacked := strings.EqualFold(cfg.GroupMode, "stacked") && len(fields) > 1
+	maxValue := 0.0
+	for _, item := range items {
+		if stacked {
+			sum := 0.0
+			for _, value := range item.values {
+				sum += math.Max(0, value)
+			}
+			maxValue = math.Max(maxValue, sum)
+		} else {
+			for _, value := range item.values {
+				maxValue = math.Max(maxValue, math.Max(0, value))
+			}
+		}
+	}
+	if maxValue == 0 {
+		maxValue = 1
+	}
+	groupWidth := len(items) * len(fields)
+	if stacked {
+		groupWidth = len(items)
+	}
+	cellW := max(1, min(3, (width-2)/max(1, groupWidth)))
+	var out []string
+	for row := chartH; row > 0; row-- {
+		var line strings.Builder
+		line.WriteString(" ")
+		for i, item := range items {
+			if stacked {
+				total := 0.0
+				for _, value := range item.values {
+					total += math.Max(0, value)
+				}
+				glyph, seriesIdx := " ", 0
+				height := int(math.Round(total / maxValue * float64(chartH)))
+				if height >= row {
+					position := float64(row-1) / float64(chartH) * maxValue
+					cumulative := 0.0
+					for j, value := range item.values {
+						cumulative += math.Max(0, value)
+						if position < cumulative {
+							seriesIdx = j
+							break
+						}
+					}
+					glyph = "█"
+				}
+				line.WriteString(theme.SeriesAt(seriesIdx).Render(strings.Repeat(glyph, cellW)))
+			} else {
+				for j, value := range item.values {
+					height := int(math.Round(math.Max(0, value) / maxValue * float64(chartH)))
+					glyph := " "
+					if height >= row {
+						glyph = "█"
+					}
+					line.WriteString(theme.SeriesAt(j).Render(strings.Repeat(glyph, cellW)))
+				}
+			}
+			if i < len(items)-1 {
+				line.WriteByte(' ')
+			}
+		}
+		out = append(out, line.String())
+	}
+	labels := make([]string, len(items))
+	for i, item := range items {
+		labels[i] = ansi.Truncate(item.label, max(1, cellW*len(fields)), "…")
+	}
+	out = append(out, " "+strings.Join(labels, " "))
+	if cfg.CategoryAxisLabel != "" {
+		out = append([]string{" " + theme.Dim.Render(catalog.SafeText(cfg.CategoryAxisLabel))}, out...)
+	}
+	if len(fields) > 1 {
+		out = append(out, dashboardSeriesLegend(fields, width))
+	}
+	return clampLines(out, maxLines)
+}
+
+func dashboardSeriesLegend(fields []string, width int) string {
+	var parts []string
+	for i, field := range fields {
+		parts = append(parts, theme.SeriesAt(i).Render("●")+" "+catalog.SafeText(field))
+	}
+	return ansi.Truncate(" "+strings.Join(parts, "  "), width, "…")
+}
+
+func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool) []string {
+	catCol, valCol := pickCategoryValueCols(st.records)
+	if len(st.records) == 0 || valCol == "" {
+		return renderTableTile(st, width, maxLines, zoomed)
+	}
+	type slice struct {
+		label string
+		value float64
+	}
+	items := make([]slice, 0, len(st.records))
+	total := 0.0
+	for _, rec := range st.records {
+		value, ok := dashToFloat(rec[valCol])
+		if !ok || value < 0 {
+			continue
+		}
+		label := "—"
+		if catCol != "" {
+			label = catalog.SafeText(catalog.FormatValue(rec[catCol]))
+		}
+		items = append(items, slice{label: label, value: value})
+		total += value
+	}
+	if len(items) == 0 {
+		return []string{theme.Dim.Render("∅ no numeric values")}
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].value > items[j].value })
+	vs := st.entry.Tile.VisualizationSettings
+	cfg := catalog.DashboardCircleChartCfg{}
+	if vs.ChartSettings != nil && vs.ChartSettings.CircleChartSettings != nil {
+		cfg = *vs.ChartSettings.CircleChartSettings
+	}
+	threshold := cfg.GroupingThresholdValue
+	if threshold > 0 {
+		var kept []slice
+		other := 0.0
+		for i, item := range items {
+			group := false
+			if cfg.GroupingThresholdType == "number-of-slices" {
+				group = i >= int(threshold)
+			} else if total > 0 {
+				group = item.value/total*100 < threshold
+			}
+			if group {
+				other += item.value
+			} else {
+				kept = append(kept, item)
+			}
+		}
+		if other > 0 {
+			kept = append(kept, slice{label: "Other", value: other})
+		}
+		items = kept
+	}
+	if total == 0 {
+		total = 1
+	}
+	barW := max(6, min(60, width-4))
+	var bar strings.Builder
+	remaining := barW
+	for i, item := range items {
+		part := int(math.Round(item.value / total * float64(barW)))
+		if i == len(items)-1 {
+			part = remaining
+		}
+		part = min(part, remaining)
+		remaining -= part
+		bar.WriteString(theme.SeriesAt(i).Render(strings.Repeat("█", part)))
+	}
+	var out []string
+	if donut {
+		out = append(out, " ◉ "+theme.OverlayTitle.Render("total "+catalog.FormatDashboardNumber(total, findUnitOverride(vs.UnitsOverrides, valCol))))
+	}
+	out = append(out, " "+bar.String())
+	if vs.Legend == nil || vs.Legend.ShowLegend == nil || *vs.Legend.ShowLegend {
+		for i, item := range items {
+			label := ansi.Truncate(item.label, max(8, width/2), "…")
+			value := catalog.FormatDashboardNumber(item.value, findUnitOverride(vs.UnitsOverrides, valCol))
+			detail := fmt.Sprintf("%s (%.0f%%)", value, item.value/total*100)
+			if strings.EqualFold(cfg.ValueType, "absolute") {
+				detail = value
+			}
+			out = append(out, " "+theme.SeriesAt(i).Render("●")+" "+label+"  "+theme.Dim.Render(detail))
+		}
+	}
+	return clampLines(out, maxLines)
+}
+
+func renderTopListTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
+	catCol, valCol := pickCategoryValueCols(st.records)
+	if valCol == "" {
+		return renderTableTile(st, width, maxLines, zoomed)
+	}
+	type item struct {
+		name  string
+		value float64
+	}
+	var items []item
+	for _, rec := range st.records {
+		value, ok := dashToFloat(rec[valCol])
+		if !ok {
+			continue
+		}
+		name := "—"
+		if catCol != "" {
+			name = catalog.SafeText(catalog.FormatValue(rec[catCol]))
+		}
+		items = append(items, item{name: name, value: value})
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].value > items[j].value })
+	limit := maxLines
+	if !zoomed {
+		limit = min(limit, 8)
+	}
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	maxValue := 0.0
+	for _, item := range items {
+		maxValue = math.Max(maxValue, item.value)
+	}
+	if maxValue == 0 {
+		maxValue = 1
+	}
+	barW := max(4, min(24, width/3))
+	nameW := max(4, width-barW-16)
+	var out []string
+	for i, item := range items {
+		bar := output.RenderGradientBar(math.Max(0, item.value), maxValue, barW)
+		out = append(out, fmt.Sprintf(" %d. %-*s %s %s", i+1, nameW, ansi.Truncate(item.name, nameW, "…"),
+			bar, theme.Number.Render(catalog.FormatDashboardNumber(item.value, findUnitOverride(st.entry.Tile.VisualizationSettings.UnitsOverrides, valCol)))))
+	}
+	return out
+}
+
+func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
+	vs := st.entry.Tile.VisualizationSettings
+	valueField := ""
+	fields := []string(nil)
+	if vs.Honeycomb != nil {
+		valueField = vs.Honeycomb.DataMappings.Value
+		fields = append(fields, vs.Honeycomb.DisplayedFields...)
+	}
+	if vs.DataMapping != nil {
+		if valueField == "" {
+			valueField = vs.DataMapping.Value
+		}
+		if len(fields) == 0 {
+			fields = append(fields, vs.DataMapping.DisplayedFields...)
+		}
+	}
+	if len(st.records) == 0 {
+		return []string{theme.Dim.Render("∅ no cells")}
+	}
+	if valueField == "" {
+		_, valueField = pickCategoryValueCols(st.records)
+	}
+	maxValue := 0.0
+	minValue := math.Inf(1)
+	for _, rec := range st.records {
+		if value, ok := dashToFloat(rec[valueField]); ok {
+			maxValue = math.Max(maxValue, value)
+			minValue = math.Min(minValue, value)
+		}
+	}
+	if math.IsInf(minValue, 1) {
+		minValue = 0
+	}
+	columns := max(1, width/18)
+	limit := len(st.records)
+	if !zoomed {
+		limit = min(limit, maxLines*columns)
+	}
+	var out []string
+	for start := 0; start < limit; start += columns {
+		end := min(limit, start+columns)
+		var line strings.Builder
+		line.WriteByte(' ')
+		for i := start; i < end; i++ {
+			rec := st.records[i]
+			value, _ := dashToFloat(rec[valueField])
+			labelParts := make([]string, 0, len(fields))
+			for _, field := range fields {
+				if cell, ok := rec[field]; ok && cell != nil {
+					labelParts = append(labelParts, catalog.SafeText(catalog.FormatValue(cell)))
+				}
+			}
+			label := fmt.Sprint(i + 1)
+			if len(labelParts) > 0 {
+				label = strings.Join(labelParts, " · ")
+			}
+			cell := "⬢" + ansi.Truncate(label, 10, "…")
+			ratio := 0.0
+			if maxValue > minValue {
+				ratio = (value - minValue) / (maxValue - minValue)
+			}
+			cls, matched := evalFieldThreshold(valueField, value, vs.Thresholds)
+			if !matched {
+				cls, matched = evalDashboardColoring(vs.Coloring, valueField, value)
+			}
+			if !matched {
+				palette := ""
+				if vs.Honeycomb != nil {
+					palette = strings.ToLower(vs.Honeycomb.ColorPalette)
+				}
+				switch {
+				case strings.Contains(palette, "red-green") && ratio < .5:
+					cls = "crit"
+				case strings.Contains(palette, "red-green"):
+					cls = "ok"
+				case ratio >= .75:
+					cls = "crit"
+				case ratio >= .5:
+					cls = "warn"
+				default:
+					cls = "ok"
+				}
+			}
+			line.WriteString(dashboardClass(cls, cell))
+			if i < end-1 {
+				line.WriteString("  ")
+			}
+		}
+		out = append(out, line.String())
+	}
+	out = append(out, " "+theme.Dim.Render(fmt.Sprintf("%s → %s",
+		catalog.FormatDashboardNumber(minValue, findUnitOverride(vs.UnitsOverrides, valueField)),
+		catalog.FormatDashboardNumber(maxValue, findUnitOverride(vs.UnitsOverrides, valueField)))))
+	return clampLines(out, maxLines)
+}

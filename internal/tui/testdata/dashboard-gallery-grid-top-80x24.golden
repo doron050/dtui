@@ -1,0 +1,24 @@
+ ▛▞▟ dtui  ·  context:test @ synthetic.example.invalid  ·  ● readonly   last 2h
+ dashboards › dashboard: Synthetic gallery ────────────────────────────────────
+ Synthetic gallery   7d   48 tiles
+ $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=time…
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Rich markdown [markdown]                                                     │
+│    Synthetic dashboard                                                       │
+│                                                                              │
+│   A bold note with a safe link https://example.invalid.                      │
+│                                                                              │
+│   • first item                                                               │
+│ … +7 more lines (enter to zoom)                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Single value [value S 1]                                                     │
+│  42.5 req/s                                                                  │
+│  requests                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Single sparkline [value S 1]                                                 │
+│  12                                                                          │
+│  value                                                                       │
+ j/k tile  enter zoom  v vars  ctrl+q DQL  o browser  r refresh  : views  t tim…
+ ≡ dtctl get dashboard dashboard-synthetic-001

@@ -186,6 +186,37 @@ type fakeDashboardAPI struct {
 	err       error
 }
 
+type fakeDashboardDocAPI struct {
+	gotID string
+	doc   *document.Document
+	err   error
+}
+
+func (f *fakeDashboardDocAPI) Get(id string) (*document.Document, error) {
+	f.gotID = id
+	return f.doc, f.err
+}
+
+func TestDashboardDocSourceFetchesContent(t *testing.T) {
+	api := &fakeDashboardDocAPI{doc: &document.Document{
+		ID: "dash-1", Name: "Fleet", Type: "dashboard", Version: 3,
+		Content: []byte(`{"version":21,"tiles":{},"layouts":{}}`),
+	}}
+	recs, err := dashboardDocSource(api)(context.Background(), catalog.Scope{}, "dash-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if api.gotID != "dash-1" {
+		t.Fatalf("got id %q, want dash-1", api.gotID)
+	}
+	if len(recs) != 1 || recs[0]["content"] != `{"version":21,"tiles":{},"layouts":{}}` || recs[0]["version"] != "3" {
+		t.Fatalf("unexpected records: %+v", recs)
+	}
+	if _, err := dashboardDocSource(api)(context.Background(), catalog.Scope{}, "  "); err == nil {
+		t.Fatal("expected error for empty dashboard id")
+	}
+}
+
 func (f *fakeDashboardAPI) List(filters document.DocumentFilters) (*document.DocumentList, error) {
 	f.gotFilter = filters
 	return f.list, f.err

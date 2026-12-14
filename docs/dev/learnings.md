@@ -1413,6 +1413,28 @@ repo — the pattern is what generalizes.
   `snapshotEntity` and the trace drill read them tolerantly
   (`catalog/livedebugger.go`) — confirm on a tenant before relying on them.
 
+### 1.25 Dashboard documents — generated queries and result shapes
+
+**Observed through the dashboard-document API on a Grail-enabled tenant.**
+
+- Current tile timeframes are wrapped as `tileTimeframe` plus
+  `tileTimeframeEnabled`; a wrapped override applies only when enabled. Legacy
+  flat `from`/`to` values are enabled by their presence. Relative windows use
+  `now`/`now()` with signed `s/m/h/d/w/M/y` offsets; `@h`, `@d`, `@w`
+  (Monday), `@M`, and `@y` snaps truncate in UTC.
+- Dashboard DQL variables include `$dt_timeframe_from` and
+  `$dt_timeframe_to`. A wildcard default selects all listed options. A code
+  variable is JavaScript-backed and must not be evaluated by the read-only
+  viewer; its default is the only safe value.
+- Tile segments override dashboard-default segments, while dtui's global
+  segments remain in scope. A tile with `baseQueryKey` composes its
+  continuation query with the matching `content.baseQueries[]` entry; explore
+  tiles execute their generated `query`, not `queryConfig`.
+- Grail serializes `long` values as JSON strings, durations as nanosecond
+  strings, and `range()` buckets as `{start,end}` objects. Timeseries results
+  carry numeric arrays that may contain null gaps. `scalar:true` is not a
+  valid timeseries parameter.
+
 ---
 
 ## 2. TUI extension model — how to add a view

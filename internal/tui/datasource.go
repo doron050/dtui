@@ -100,11 +100,15 @@ func (d *dataSource) execOpts(maxRecords int64, enrichMetrics bool) exec.DQLExec
 // carrying the active segments — without the -S flags the command would
 // return different rows than the screen shows.
 func (d *dataSource) echoQuery(dql string) string {
+	return d.echoQueryWithSegments(dql, d.segments)
+}
+
+func (d *dataSource) echoQueryWithSegments(dql string, segments []exec.FilterSegmentRef) string {
 	if dql == "" {
 		return ""
 	}
 	out := fmt.Sprintf("dtctl query '%s'", strings.Join(strings.Fields(strings.ReplaceAll(dql, "\n", " ")), " "))
-	for _, ref := range d.segments {
+	for _, ref := range segments {
 		out += " -S " + ref.ID
 	}
 	return out
@@ -260,14 +264,55 @@ func (d *dataSource) queryCapped(owner any, seq int, dql string, maxRecords int6
 	return d.run(owner, seq, dql, maxRecords, false)
 }
 
+// queryOpts tunes one DQL execution (dashboard tile timeframe / limits).
+type queryOpts struct {
+	maxRecords     int64
+	scanLimitGB    float64
+	timeframeStart string
+	timeframeEnd   string
+	enrichMetrics  bool
+	segments       []exec.FilterSegmentRef
+	segmentsSet    bool
+}
+
+// queryWithOpts runs a DQL query with explicit timeframe bounds and limits.
+func (d *dataSource) queryWithOpts(owner any, seq int, dql string, opts queryOpts) tea.Cmd {
+	if opts.maxRecords <= 0 {
+		opts.maxRecords = 1000
+	}
+	return d.runWithOpts(owner, seq, dql, opts)
+}
+
+func (d *dataSource) queryExecutionOptions(qopts queryOpts) exec.DQLExecuteOptions {
+	opts := d.execOpts(qopts.maxRecords, qopts.enrichMetrics)
+	if qopts.segmentsSet {
+		opts.Segments = qopts.segments
+	}
+	if qopts.scanLimitGB > 0 {
+		opts.DefaultScanLimitGbytes = qopts.scanLimitGB
+	}
+	if qopts.timeframeStart != "" {
+		opts.DefaultTimeframeStart = qopts.timeframeStart
+	}
+	if qopts.timeframeEnd != "" {
+		opts.DefaultTimeframeEnd = qopts.timeframeEnd
+	}
+	return opts
+}
+
 func (d *dataSource) run(owner any, seq int, dql string, maxRecords int64, enrichMetrics bool) tea.Cmd {
+	return d.runWithOpts(owner, seq, dql, queryOpts{maxRecords: maxRecords, enrichMetrics: enrichMetrics})
+}
+
+func (d *dataSource) runWithOpts(owner any, seq int, dql string, qopts queryOpts) tea.Cmd {
 	return func() tea.Msg {
 		start := time.Now()
 		if d.runFn != nil {
 			records, err := d.runFn(dql)
 			return dataMsg{owner: owner, seq: seq, dql: dql, elapsed: time.Since(start), records: records, err: err}
 		}
-		resp, err := d.exec.ExecuteQueryWithContext(context.Background(), dql, d.execOpts(maxRecords, enrichMetrics))
+		execOpts := d.queryExecutionOptions(qopts)
+		resp, err := d.exec.ExecuteQueryWithContext(context.Background(), dql, execOpts)
 		msg := dataMsg{owner: owner, seq: seq, dql: dql, elapsed: time.Since(start), err: rewriteSegmentVarError(err)}
 		if err == nil {
 			if resp == nil {

@@ -35,6 +35,7 @@ func tuiSources(c *session.Client) map[string]tui.Source {
 		"anomaly-detectors": detectorSource(anomalydetector.NewHandler(c)),
 		"log-patterns":      logPatternSource(analyzer.NewHandler(c)),
 		"dashboards":        dashboardSource(document.NewHandler(c), c.CurrentUserID),
+		"dashboard-doc":     dashboardDocSource(document.NewHandler(c)),
 		"resolve-users":     userSource(iam.NewHandler(c)),
 	}
 }
@@ -59,6 +60,35 @@ type segmentAPI interface {
 
 type dashboardAPI interface {
 	List(filters document.DocumentFilters) (*document.DocumentList, error)
+}
+
+type dashboardDocAPI interface {
+	Get(id string) (*document.Document, error)
+}
+
+func dashboardDocSource(h dashboardDocAPI) tui.Source {
+	return func(_ context.Context, _ catalog.Scope, id string) ([]map[string]any, error) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil, fmt.Errorf("dashboard id is required")
+		}
+		doc, err := h.Get(id)
+		if err != nil {
+			return nil, err
+		}
+		rec := map[string]any{
+			"id":          doc.ID,
+			"name":        doc.Name,
+			"type":        doc.Type,
+			"owner":       doc.Owner,
+			"description": doc.Description,
+			"content":     string(doc.Content),
+		}
+		if doc.Version > 0 {
+			rec["version"] = strconv.Itoa(doc.Version)
+		}
+		return []map[string]any{rec}, nil
+	}
 }
 
 func dashboardSource(h dashboardAPI, whoami func() (string, error)) tui.Source {

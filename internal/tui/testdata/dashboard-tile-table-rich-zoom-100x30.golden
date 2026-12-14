@@ -1,0 +1,7 @@
+ Synthetic gallery   7d   48 tiles
+ $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=timeout  $Limit=10  $Scr…
+ Rich table   table  S
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ SERVICE         REQUESTS    DESCRIPTION    TREND
+ checkout        42          docs           ▁▂▄█
+ payments        20          synthetic row  ▁▃▅█

@@ -1,0 +1,11 @@
+ Synthetic gallery   7d   48 tiles
+ $Service=checkout  $Environment=All (2)  $Dimension=service.name  $Phrase=timeout  $Limit=10  $Scr…
+ Record list   records  S
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  record 1/2
+ count  1
+ name  first
+ ─────────────────────────────────────────────────────────────────────────────────────────────
+  record 2/2
+ count  2
+ name  second

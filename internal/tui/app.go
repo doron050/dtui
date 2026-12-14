@@ -490,6 +490,9 @@ func (a *app) dispatch(msg tea.Msg) tea.Cmd {
 	case vulnMsg:
 		return a.navigate(newVulnerabilityView(a.ds, msg.rec, a.tf), false)
 
+	case dashboardMsg:
+		return a.navigate(newDashboardView(a.ds, msg.id, msg.name, msg.rec, a.tf), false)
+
 	case metricsMsg:
 		return a.navigate(newMetricsView(a.ds, msg.entity, a.tf), false)
 
@@ -519,7 +522,11 @@ func (a *app) dispatch(msg tea.Msg) tea.Cmd {
 		}
 
 	case queryMsg:
-		return a.navigate(newQueryView(a.ds, msg.dql, a.tf, a.qhist), false)
+		v := newQueryView(a.ds, msg.dql, a.tf, a.qhist)
+		if msg.segmentsSet {
+			v.setQuerySegments(msg.segments)
+		}
+		return a.navigate(v, false)
 
 	case segmentListMsg:
 		return a.handleSegmentList(msg)
@@ -680,10 +687,20 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return status("scope unpinned")
 		case "ctrl+q":
 			dql := ""
+			var segments []exec.FilterSegmentRef
+			segmentsSet := false
 			if p, ok := top.(dqlProvider); ok {
 				dql = p.DQL()
 			}
-			return func() tea.Msg { return queryMsg{dql: dql} }
+			if dashboard, ok := top.(*dashboardView); ok {
+				if tile := dashboard.focusedTile(); tile != nil {
+					segments = append([]exec.FilterSegmentRef(nil), tile.segments...)
+					segmentsSet = true
+				}
+			}
+			return func() tea.Msg {
+				return queryMsg{dql: dql, segments: segments, segmentsSet: segmentsSet}
+			}
 		case "y":
 			return a.yankSelection()
 		case "c":
