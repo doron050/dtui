@@ -77,6 +77,10 @@ func (v *tableView) Investigation(now time.Time) investigation {
 	}
 	i.addRecord(rec, investigationTables[v.spec.Name].fields)
 	switch v.spec.Name {
+	case "logs", "agentlogs", "events":
+		if entity != nil {
+			i.entity = &catalog.Entity{ID: entity.ID, Type: entity.Type}
+		}
 	case "records":
 		i.window = catalog.Timeframe{}
 		if v.scope.Arg != "" {

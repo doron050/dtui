@@ -203,6 +203,55 @@ func TestInvestigationShortTerminalReview(t *testing.T) {
 	}
 }
 
+func TestInvestigationNarrowTerminalBlocksSharing(t *testing.T) {
+	a := testApp(t, "query")
+	a.top().(*queryView).editor.SetValue(`fetch logs | filter content == "test-narrow-secret"`)
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}, Alt: true})
+	p := overlayAs[*investigationPicker](t, a)
+	press(a, key("d"))
+	p.copyPrompt = func(string) { t.Error("copied from an unreviewable preview") }
+	a.opts.OpenURL = func(string) error {
+		t.Error("launched from an unreviewable preview")
+		return nil
+	}
+	a.Update(tea.WindowSizeMsg{Width: 23, Height: 24})
+	frame := ansi.Strip(a.View())
+	if !strings.Contains(frame, "Resize to review") || strings.Contains(frame, "test-narrow-secret") ||
+		strings.Contains(frame, "copy prompt") || strings.Contains(frame, "Claude Code") {
+		t.Fatalf("unexpected narrow-terminal frame:\n%s", frame)
+	}
+	for _, k := range []string{"y", "o", "O"} {
+		press(a, key(k))
+	}
+	if a.overlay != p {
+		t.Fatal("unreviewable preview should stay open until cancelled or resized")
+	}
+}
+
+func TestInvestigationSignalSourceOmitsDisplayName(t *testing.T) {
+	for _, tt := range []struct{ view, source string }{
+		{"logs", "/var/log/test-synthetic-secret/private.log"},
+		{"agentlogs", "/var/log/test-synthetic-secret/agent.log"},
+		{"events", "https://example.invalid/test-synthetic-secret?token=private"},
+	} {
+		t.Run(tt.view, func(t *testing.T) {
+			a := testApp(t, tt.view)
+			seedRows(t, a, []map[string]any{{
+				"dt.smartscape_source.id": "HOST-0000000000000B09", "dt.smartscape_source.type": "HOST",
+				"log.source": tt.source,
+			}})
+			prompt := assertInvestigation(t, a, `Entity ID: "HOST-0000000000000B09"`, `Entity type: "HOST"`)
+			if strings.Contains(prompt, "test-synthetic-secret") || strings.Contains(prompt, "Entity name:") {
+				t.Fatal("handoff included the signal source display name")
+			}
+			_, selected := a.top().(*tableView).Selection()
+			if selected == nil || selected.Name != tt.source {
+				t.Fatal("handoff changed the table's source display name")
+			}
+		})
+	}
+}
+
 func TestInvestigationRejectsUnsupportedOrEmptySelection(t *testing.T) {
 	for _, view := range []string{"home", "logs", "traces", "problems"} {
 		t.Run(view, func(t *testing.T) {

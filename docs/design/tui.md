@@ -317,7 +317,7 @@ use a read-only dtctl context for follow-up queries.
 |---|---|
 | Davis Problems, including detail and evidence tabs | Start from the incident IDs, incident window, and affected entities instead of an individual evidence record. |
 | Traces and waterfall | Start from the trace and span IDs, service and status, and trace time window. Raw endpoint and span names are excluded. |
-| Logs (including raw reader and agent logs), log patterns, events, and business events | Share only correlation fields and time scope. Pattern rows share the match count, not example lines or pattern text. |
+| Logs (including raw reader and agent logs), log patterns, events, and business events | Share correlation fields and time scope. Source entities are identified by ID and type, not the display label, which can be a path or URL. Pattern rows share the match count, not example lines or pattern text. |
 | DQL editor and results | Share metadata by default. Opt in to including the draft or last submitted DQL, respectively. No result records or global timeframe are attached. Unsubmitted drafts do not carry segment IDs. |
 | Service, host, process, Kubernetes, cloud, frontend, database, GenAI, and generic entity views | Entity identity anchors follow-up; entity pages can include the active tab's selection and scope. |
 | Smartscape browser, walk, and relations | Share the selected node and starting node where applicable. The `:nav` overview itself does not offer a handoff. |
