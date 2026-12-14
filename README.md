@@ -139,6 +139,7 @@ credential store. Details in [docs/design/tui.md](docs/design/tui.md) and the
 | `c` | Copy the equivalent `dtctl` command |
 | `S` | Pick Grail filter segments |
 | `ctrl+q` | Show the generated DQL |
+| `I` / `:investigate` | Preview a handoff to Claude Code, or copy the prompt for Codex or another agent |
 | `?` | Full key reference |
 
 ## Install

@@ -32,6 +32,9 @@ screen must know its two exits: `o` deep-links into the web UI (depth),
 
 - Feature requests that are analysis in disguise are answered with a deep
   link, not a view.
+- Supported views can also hand a bounded, user-reviewed prompt
+  to an external agent (`I` / `:investigate`). The TUI does not submit the
+  prompt, execute an agent, grant credentials, or perform the analysis.
 - Asset views (Phase 4) ship as list / describe / open only — no config
   editors, diff tooling, or validation UIs.
 - A view that cannot deep-link *and* command-echo is incomplete.
