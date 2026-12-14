@@ -82,6 +82,9 @@ func (h *helpOverlay) View(width, height int) string {
 	for _, s := range sections {
 		b.WriteString("\n" + theme.Section(s.title) + "\n")
 		for _, h := range s.keys {
+			if !nativeInvestigation && h.Key == "I / :investigate" {
+				continue
+			}
 			b.WriteString(fmt.Sprintf("  %s %s\n",
 				theme.KeyHint.Render(fmt.Sprintf("%-12s", h.Key)), h.Desc))
 		}

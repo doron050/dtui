@@ -611,7 +611,7 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 	}
 
 	top := a.top()
-	if query, ok := top.(*queryView); ok && query.editing && key == "alt+i" {
+	if query, ok := top.(*queryView); nativeInvestigation && ok && query.editing && key == "alt+i" {
 		return a.openInvestigation()
 	}
 	if !top.InputActive() {
@@ -698,7 +698,9 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 		case "o":
 			return a.openSelection()
 		case "I":
-			return a.openInvestigation()
+			if nativeInvestigation {
+				return a.openInvestigation()
+			}
 		case "r":
 			return top.Refresh()
 		case "R":
@@ -1272,7 +1274,7 @@ func (a *app) renderFooter() string {
 	default:
 		hints = append(a.top().Hints(),
 			keyHint{":", "views"}, keyHint{"t", "timeframe"}, keyHint{"S", "segments"}, keyHint{"r", "refresh"})
-		if investigationSource(a.top()) != nil {
+		if nativeInvestigation && investigationSource(a.top()) != nil {
 			hints = append([]keyHint{{"I", "investigate"}}, hints...)
 		}
 		// "esc back" at the stack root would advertise a no-op.

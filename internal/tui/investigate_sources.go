@@ -71,11 +71,27 @@ func (v *tableView) Investigation(now time.Time) investigation {
 	case "traces":
 		return investigation{span: rec, traceID: catalog.Str(rec, "trace.id"), window: v.scope.Timeframe}
 	}
-	i := investigation{kind: v.spec.Name, entity: entity, scope: v.scope.Entity, window: v.scope.Timeframe}
+	i := investigation{kind: v.spec.Name, entity: entity, scope: v.scope.Entity, noSegments: v.spec.API != ""}
+	if v.spec.UsesScope() {
+		i.window, i.pickerWindow = v.scope.Timeframe, true
+	}
 	i.addRecord(rec, investigationTables[v.spec.Name].fields)
 	switch v.spec.Name {
 	case "records":
-		i.add("Dataset", v.scope.Arg)
+		i.window = catalog.Timeframe{}
+		if v.scope.Arg != "" {
+			i.add("Dataset", v.scope.Arg)
+		} else if name := catalog.Str(rec, "name"); name != "" {
+			i.add("Dataset", name)
+		} else {
+			return investigation{}
+		}
+	case "aws", "azure", "entities":
+		typ := catalog.Str(rec, "type")
+		if typ == "" {
+			return investigation{}
+		}
+		i.add("Selected type", typ)
 	case "userevents":
 		i.add("Session scope", v.scope.Arg)
 	case "executions":
@@ -83,10 +99,6 @@ func (v *tableView) Investigation(now time.Time) investigation {
 	case "slos":
 		i.window = catalog.Timeframe{}
 		i.queryNote = "Use a read-only SLO lookup in the named dtctl context; the evaluation window is shown above if available."
-	case "sessions":
-		i.window = catalog.Timeframe{}
-	case "files", "tables", "buckets", "synthetic":
-		i.window = catalog.Timeframe{}
 	}
 	i.add("Scope trace ID", v.scope.TraceID)
 	for _, e := range v.scope.Entities[:min(len(v.scope.Entities), 3)] {
@@ -121,23 +133,23 @@ func (v *queryView) Investigation(time.Time) investigation {
 	if strings.TrimSpace(dql) == "" {
 		return investigation{}
 	}
-	return investigation{kind: kind, query: dql, queryNote: "Use the timeframe in this DQL, if any. No dtui window is applied. Review literals before sharing."}
+	return investigation{kind: kind, verbatimDQL: dql, queryNote: "Query text is withheld. Use the original query's timeframe, if any; no dtui window is applied."}
 }
 
 func (v *detailView) Investigation(now time.Time) investigation {
 	if source := investigationSource(v.activeView()); source != nil {
 		if i := source.Investigation(now); i.kind != "" || i.traceID != "" || i.problem != nil {
-			if i.kind == "entity inspector" {
-				i.window = v.tf
-			}
-			if i.scope == nil {
+			if i.scope == nil && v.entity.ID != "" {
 				i.scope = &v.entity
 			}
 			return i
 		}
 	}
+	if v.entity.ID == "" {
+		return investigation{}
+	}
 	_, entity := v.Selection()
-	return investigation{kind: "entity detail", entity: entity, scope: &v.entity, window: v.tf}
+	return investigation{kind: "entity detail", entity: entity, scope: &v.entity}
 }
 
 func (v *inspectorView) Investigation(time.Time) investigation {
@@ -150,7 +162,7 @@ func (v *navView) Investigation(time.Time) investigation {
 	if entity == nil {
 		return investigation{}
 	}
-	i := investigation{kind: "Smartscape", entity: entity, window: v.tf}
+	i := investigation{kind: "Smartscape", entity: entity}
 	if v.mode == navWalk {
 		i.scope, i.query = &v.root, v.DQL()
 	}
@@ -159,7 +171,7 @@ func (v *navView) Investigation(time.Time) investigation {
 
 func (v *relationsView) Investigation(time.Time) investigation {
 	_, entity := v.Selection()
-	return investigation{kind: "Smartscape relations", entity: entity, scope: &v.entity, window: v.tf, query: v.DQL()}
+	return investigation{kind: "Smartscape relations", entity: entity, scope: &v.entity, query: v.DQL()}
 }
 
 func (v *metricsView) Investigation(time.Time) investigation {

@@ -36,7 +36,6 @@ var bespokeSpecs = []*catalog.Spec{
 	{Name: "segments", Aliases: []string{"seg"}, Desc: "Filter segments — global DQL scope"},
 	{Name: "ctx", Aliases: []string{"context"}, Desc: "Switch dtctl context (session-local)"},
 	{Name: "preset", Desc: "Saved facet presets — list, or :preset <name>"},
-	{Name: "investigate", Desc: "Preview an AI handoff for the current investigation"},
 }
 
 // openCmdPalette shows the command bar (':').
@@ -192,6 +191,9 @@ func (p *cmdPalette) updateMatches() {
 		first = fields[0]
 	}
 	candidates := append(append([]*catalog.Spec{}, bespokeSpecs...), catalog.All()...)
+	if nativeInvestigation {
+		candidates = append(candidates, &catalog.Spec{Name: "investigate", Desc: "Preview an AI handoff for the current investigation"})
+	}
 	p.matches = catalog.MatchSpecs(candidates, first)
 	p.sel = 0
 }
