@@ -243,11 +243,7 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	}
 	shades := []string{" ", "░", "▒", "▓", "█"}
 	var out []string
-	formattedLabels := make([]string, len(xLabels))
-	for i, label := range xLabels {
-		formattedLabels[i] = padRight(ansi.Truncate(label, cellW, "…"), cellW)
-	}
-	out = append(out, " "+strings.Repeat(" ", labelW)+" "+strings.Join(formattedLabels, " "))
+	out = append(out, " "+strings.Repeat(" ", labelW)+" "+dashboardHeatmapLabelRow(xLabels, cellW))
 	for _, y := range ys {
 		line := " " + padRight(ansi.Truncate(y, labelW, "…"), labelW) + " "
 		for _, x := range xs {
@@ -269,6 +265,34 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 		out = append(out, line)
 	}
 	return clampLines(out, maxLines)
+}
+
+func dashboardHeatmapLabelRow(labels []string, cellW int) string {
+	if len(labels) == 0 || cellW <= 0 {
+		return ""
+	}
+	longest := 1
+	for _, label := range labels {
+		longest = max(longest, ansi.StringWidth(label))
+	}
+	labelEvery := max(1, (longest+cellW-1)/cellW)
+	var line strings.Builder
+	for index := 0; index < len(labels); {
+		label := ""
+		span := 1
+		if index%labelEvery == 0 {
+			label = labels[index]
+			span = max(1, (ansi.StringWidth(label)+cellW-1)/cellW)
+		}
+		if index+span > len(labels) {
+			span = len(labels) - index
+			label = ""
+		}
+		line.WriteString(label)
+		line.WriteString(strings.Repeat(" ", max(0, span*cellW-ansi.StringWidth(label))))
+		index += span
+	}
+	return line.String()
 }
 
 func renderTimeseriesHeatmap(st *tileRenderState, width, maxLines int, zoomed bool) []string {
@@ -529,18 +553,20 @@ func renderTreemapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	for i, item := range items {
 		names[i] = item.name
 	}
-	nameW := dashboardLabelWidth(names, width)
-	barW := max(1, width-nameW-8)
+	percentW := min(6, max(1, width/3))
+	nameW := min(dashboardLabelWidth(names, width), max(1, width-percentW-4))
+	barW := max(1, width-nameW-percentW-3)
 	var out []string
 	for i, item := range items {
-		bar := int(math.Round(item.value / maxValue * float64(barW)))
+		bar := dashboardScaledCells(item.value, maxValue, barW)
 		pct := 0.0
 		if total > 0 {
 			pct = item.value / total * 100
 		}
-		out = append(out, fmt.Sprintf(" %s %s %5.1f%%",
+		percentage := padRight(ansi.Truncate(fmt.Sprintf("%5.1f%%", pct), percentW, "…"), percentW)
+		out = append(out, fmt.Sprintf(" %s %s %s",
 			padRight(ansi.Truncate(item.name, nameW, "…"), nameW),
-			theme.SeriesAt(i).Render(strings.Repeat("█", bar)), pct))
+			theme.SeriesAt(i).Render(strings.Repeat("█", bar)), percentage))
 	}
 	return out
 }

@@ -379,7 +379,7 @@ func renderMeterTile(st *tileRenderState, width, maxLines int, gauge bool) []str
 	if gauge {
 		out = append(out, " "+theme.Dim.Render("◜"+strings.Repeat("─", max(1, barW-2))+"◝"))
 	}
-	out = append(out, " "+output.RenderProgressBar(val-minVal, maxVal-minVal, barW, false))
+	out = append(out, " "+renderDashboardGradientBar(val-minVal, maxVal-minVal, barW))
 	if gauge {
 		out = append(out, " "+theme.Dim.Render(catalog.FormatDashboardNumber(minVal, uo)+" "+strings.Repeat(" ", max(1, barW-12))+catalog.FormatDashboardNumber(maxVal, uo)))
 	}
@@ -960,7 +960,8 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if maxValue <= minValue {
 		maxValue = minValue + 1
 	}
-	chartW := max(4, width-2)
+	yAxisW := min(9, max(1, width-6))
+	chartW := max(1, width-yAxisW-2)
 	chartH := max(2, min(7, maxLines-2))
 	if !zoomed {
 		chartH = min(chartH, 4)
@@ -971,20 +972,36 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if avg >= 0 {
 		avgs = resampleSeries(series[avg].values, chartW)
 	}
+	unitSeries := low
+	if avg >= 0 {
+		unitSeries = avg
+	}
+	topLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(maxValue, series[unitSeries].unit), yAxisW, "…"))
+	bottomLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(minValue, series[unitSeries].unit), yAxisW, "…"))
 	var out []string
-	for row := chartH - 1; row >= 0; row-- {
+	for row := 0; row < chartH; row++ {
 		yValue := maxValue - float64(row)/float64(max(1, chartH-1))*(maxValue-minValue)
 		var line strings.Builder
 		line.WriteByte(' ')
+		axisLabel, tick := strings.Repeat(" ", yAxisW), "│"
+		if row == 0 {
+			axisLabel, tick = topLabel, "┤"
+		} else if row == chartH-1 {
+			axisLabel, tick = bottomLabel, "┤"
+		}
+		line.WriteString(theme.Dim.Render(axisLabel + tick))
 		for col := 0; col < chartW; col++ {
 			glyph := " "
-			if col < len(lows) && col < len(highs) && !math.IsNaN(lows[col]) && !math.IsNaN(highs[col]) &&
-				yValue <= highs[col] && yValue >= lows[col] {
-				glyph = "▒"
-			}
-			if col < len(avgs) && !math.IsNaN(avgs[col]) &&
-				math.Abs(yValue-avgs[col]) <= (maxValue-minValue)/float64(max(2, chartH))*0.7 {
-				glyph = "█"
+			if col < len(lows) && col < len(highs) && !math.IsNaN(lows[col]) && !math.IsNaN(highs[col]) {
+				lower, upper := math.Min(lows[col], highs[col]), math.Max(lows[col], highs[col])
+				if yValue <= upper && yValue >= lower {
+					glyph = "▒"
+				}
+				if col < len(avgs) && !math.IsNaN(avgs[col]) &&
+					avgs[col] >= lower && avgs[col] <= upper &&
+					row == int(math.Round((maxValue-avgs[col])/math.Max(1e-12, maxValue-minValue)*float64(chartH-1))) {
+					glyph = "█"
+				}
 			}
 			switch {
 			case glyph == "█" && avg >= 0:
@@ -1248,7 +1265,7 @@ func renderCategoricalTile(st *tileRenderState, width, maxLines int, zoomed, sho
 	for _, it := range items {
 		lbl := ansi.Truncate(it.label, labelW, "…")
 		lblPad := lbl + strings.Repeat(" ", max(0, labelW-ansi.StringWidth(lbl)))
-		bar := output.RenderGradientBar(math.Max(0, it.val), maxV, barW)
+		bar := renderDashboardGradientBar(it.val, maxV, barW)
 		numStr := catalog.FormatDashboardNumber(it.val, uo)
 		if showPct && total > 0 {
 			numStr = fmt.Sprintf("%s (%.0f%%)", numStr, (it.val/total)*100)
@@ -1256,7 +1273,7 @@ func renderCategoricalTile(st *tileRenderState, width, maxLines int, zoomed, sho
 		if cls, ok := evalFieldThreshold(catCol, it.label, vs.Thresholds); ok {
 			lblPad = dashboardClass(cls, lblPad)
 		}
-		out = append(out, fmt.Sprintf(" %s %s %s", lblPad, bar, theme.Number.Render(numStr)))
+		out = append(out, fmt.Sprintf(" %s %s %s", lblPad, bar, theme.Number.Render(padRight(ansi.Truncate(numStr, valW, "…"), valW))))
 	}
 	if omitted > 0 {
 		out = append(out, theme.Dim.Render(fmt.Sprintf(" … +%d more categories", omitted)))
@@ -1580,6 +1597,27 @@ func padRight(s string, w int) string {
 		return s
 	}
 	return s + strings.Repeat(" ", w-sw)
+}
+
+func dashboardScaledCells(value, maxValue float64, width int) int {
+	if width <= 0 || value <= 0 || maxValue <= 0 {
+		return 0
+	}
+	cells := int(math.Round(value / maxValue * float64(width)))
+	if cells == 0 {
+		cells = 1
+	}
+	return min(width, cells)
+}
+
+func renderDashboardGradientBar(value, maxValue float64, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if maxValue <= 0 {
+		maxValue = 1
+	}
+	return output.RenderGradientBar(float64(dashboardScaledCells(value, maxValue, width)), float64(width), width)
 }
 
 func dashboardLabelWidth(labels []string, width int) int {

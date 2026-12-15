@@ -1,6 +1,6 @@
 # ADR-0021: Render dashboard documents read-only in the terminal
 
-**Status:** Accepted · **Date:** 2026-07-14
+**Status:** Accepted · **Date:** 2026-12-14
 
 ## Context
 

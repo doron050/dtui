@@ -580,10 +580,7 @@
         "dataMapping": {
           "latitude": "latitude",
           "longitude": "longitude",
-          "radius": "users",
-          "displayedFields": [
-            "city"
-          ]
+          "radius": "users"
         }
       }
     },

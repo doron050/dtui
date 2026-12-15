@@ -8,7 +8,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/Dynatrace/dtctl/pkg/output"
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
@@ -53,7 +52,7 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 		for _, rec := range st.records {
 			name := catalog.SafeText(catalog.FormatValue(rec[countryField]))
 			value, _ := dashToFloat(rec[valueField])
-			bar := output.RenderGradientBar(math.Max(0, value), maxValue, barW)
+			bar := renderDashboardGradientBar(value, maxValue, barW)
 			formatted := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField))
 			out = append(out, " "+padRight(ansi.Truncate(name, labelW, "…"), labelW)+
 				" "+bar+" "+padRight(ansi.Truncate(formatted, valueW, "…"), valueW))
@@ -98,10 +97,7 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 			}
 			break
 		}
-		nameField := mapping.Dimension
-		if nameField == "" && len(mapping.DisplayedFields) > 0 {
-			nameField = mapping.DisplayedFields[0]
-		}
+		nameField := dashboardMapLabelField(st.records[0], mapping)
 		valueField := mapping.Value
 		if viz == "bubbleMap" && mapping.Radius != "" {
 			valueField = mapping.Radius
@@ -129,6 +125,39 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 		out[i] = ansi.Truncate(line, width, "…")
 	}
 	return clampLines(out, maxLines)
+}
+
+func dashboardMapLabelField(record map[string]any, mapping catalog.DashboardDataMapping) string {
+	candidates := append([]string{mapping.Dimension}, mapping.DisplayedFields...)
+	excluded := map[string]bool{
+		mapping.Latitude: true, mapping.Longitude: true, mapping.Radius: true,
+		mapping.Value: true, mapping.CountryCode: true,
+		mapping.Latitudes: true, mapping.Longitudes: true,
+		mapping.FromLatitude: true, mapping.FromLongitude: true,
+		mapping.ToLatitude: true, mapping.ToLongitude: true,
+		"timeframe": true, "interval": true,
+	}
+	for _, field := range candidates {
+		if field != "" && record[field] != nil {
+			return field
+		}
+	}
+	for _, field := range sortedKeys(record) {
+		if excluded[field] || record[field] == nil {
+			continue
+		}
+		if _, ok := dashToFloat(record[field]); ok {
+			continue
+		}
+		if _, ok := record[field].([]any); ok {
+			continue
+		}
+		if _, ok := record[field].(map[string]any); ok {
+			continue
+		}
+		return field
+	}
+	return ""
 }
 
 func dashboardMapNumericField(record map[string]any, mapping catalog.DashboardDataMapping) string {
