@@ -58,18 +58,19 @@ document, not a curated `Spec`, like the problem and waterfall pages.
 
 ### Query budget
 
-Dashboard queries are an explicitly bounded workload under
-[ADR-0013](0013-query-budget.md), not a replacement for or supersession of its
-budget:
+Dashboard documents are an explicit exception to ADR-0013's
+one-primary-plus-one-enrichment rule because they are user-authored multi-query
+documents. Their enforced budget is:
 
-- A tile is queried only when it intersects the viewport or the one-screen
-  lookahead range.
-- At most five tile queries are in flight.
-- A new load or refresh generation cancels the previous generation; refresh
-  and auto-refresh retain state and re-query only loaded tiles that are in
-  range.
-- A variable edit runs each affected query variable once and re-resolves only
-  its dependents; unrelated variable and tile queries are not repeated.
+- At most one document request per load.
+- At most ten query-variable executions per generation; variables beyond the
+  budget use their defaults and show a visible notice.
+- Tile queries run only for tiles intersecting the viewport plus one screen of
+  lookahead.
+- At most five dashboard queries are in flight, shared by variables and tiles.
+- A new generation cancels the previous generation.
+- Refresh and auto-refresh re-query only loaded, in-range tiles and unresolved
+  variables.
 
 ### Document schema versions
 
@@ -82,8 +83,8 @@ the schema is outside the supported range. Per-tile versions such as
 
 This decision supersedes the dashboard-tile-rendering clause in
 [ADR-0014](0014-breadth-not-depth.md) and the corresponding vision and design
-wording. It does not change the query-budget rule in ADR-0013 or the strictly
-read-only constraint in [ADR-0011](0011-strictly-read-only.md).
+wording. It retains the strictly read-only constraint in
+[ADR-0011](0011-strictly-read-only.md).
 
 ## Consequences
 

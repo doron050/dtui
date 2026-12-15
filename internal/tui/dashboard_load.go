@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -10,7 +11,31 @@ import (
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 )
 
-const maxConcurrentTileQueries = 5
+const (
+	maxConcurrentDashboardQueries   = 5
+	maxVariableQueriesPerGeneration = 10
+)
+
+type dashboardTileLoadFingerprint struct {
+	DQL            string                  `json:"dql"`
+	TimeframeStart string                  `json:"timeframeStart"`
+	TimeframeEnd   string                  `json:"timeframeEnd"`
+	Segments       []exec.FilterSegmentRef `json:"segments"`
+	MaxRecords     int64                   `json:"maxRecords"`
+	ScanLimitGB    float64                 `json:"scanLimitGB"`
+}
+
+func tileLoadFingerprint(st *tileRenderState) string {
+	raw, _ := json.Marshal(dashboardTileLoadFingerprint{
+		DQL:            st.dql,
+		TimeframeStart: st.timeframeStart,
+		TimeframeEnd:   st.timeframeEnd,
+		Segments:       st.segments,
+		MaxRecords:     st.entry.Tile.QuerySettings.MaxResultRecords,
+		ScanLimitGB:    st.entry.Tile.QuerySettings.DefaultScanLimitGbytes,
+	})
+	return string(raw)
+}
 
 func (v *dashboardView) beginGeneration() {
 	if v.generationCancel != nil {
@@ -21,8 +46,10 @@ func (v *dashboardView) beginGeneration() {
 	}
 	v.seq++
 	v.generationCtx, v.generationCancel = context.WithCancel(v.viewCtx)
+	v.generationNow = catalog.Now()
 	v.tileQueue = nil
 	v.inFlight = 0
+	v.variableQueriesRun = 0
 	for _, st := range v.tiles {
 		st.loading = false
 		st.queued = false
@@ -43,7 +70,9 @@ func (v *dashboardView) Suspend() {
 	v.viewCtx = nil
 	v.viewCancel = nil
 	v.tileQueue = nil
+	v.invalidateTileRangeCache()
 	v.inFlight = 0
+	v.variableQueriesRun = 0
 	for _, st := range v.tiles {
 		st.loading = false
 		st.queued = false
@@ -75,6 +104,7 @@ func (v *dashboardView) loadDocument() tea.Cmd {
 
 func (v *dashboardView) invalidateTileQueries() {
 	v.tileQueriesPrepared = false
+	v.invalidateTileRangeCache()
 	v.tileQueue = nil
 	v.inFlight = 0
 	for _, st := range v.tiles {
@@ -129,8 +159,10 @@ func dashboardExecSegments(refs []catalog.DashboardSegmentRef) []exec.FilterSegm
 
 func (v *dashboardView) buildTiles() {
 	rows := v.doc.LayoutRows()
+	v.tileSetGeneration++
 	v.tiles = nil
 	v.tileRanges = nil
+	v.tileRangeCache.valid = false
 	v.tileQueriesPrepared = false
 	v.rowIndices = make([][]int, 0, len(rows))
 	for _, row := range rows {
@@ -213,7 +245,7 @@ func (v *dashboardView) reloadVarsAndTiles() tea.Cmd {
 		st.loading = false
 	}
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" {
+		if vs.def.Type == "query" && !vs.pinnedDefault() {
 			vs.resolved = false
 			vs.loading = false
 			vs.err = nil
@@ -242,17 +274,19 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 		known[vs.def.Key] = true
 	}
 	var cmds []tea.Cmd
-	anyPending := false
-	resolvedMap := v.resolvedVarMap()
-	start, end := catalog.TimeframeBounds(v.tf, catalog.Now())
-	varMap := catalog.WithTimeframeVars(resolvedMap, start, end)
+	start, end := catalog.TimeframeBounds(v.tf, v.generationTime())
 
 	for _, vs := range v.vars {
-		if vs.resolved {
+		if vs.def.Type != "query" || vs.resolved || vs.pinnedDefault() || vs.loading {
 			continue
 		}
-		anyPending = true
-		if vs.loading {
+		if v.variableQueriesRun >= maxVariableQueriesPerGeneration {
+			vs.options = nil
+			vs.loading = false
+			vs.resolved = true
+			vs.err = nil
+			vs.budgetFallback = true
+			applyDefaultSelection(vs)
 			continue
 		}
 		depsReady := true
@@ -268,7 +302,13 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 		if !depsReady {
 			continue
 		}
+		if v.inFlight >= maxConcurrentDashboardQueries {
+			continue
+		}
 		vs.loading = true
+		v.inFlight++
+		v.variableQueriesRun++
+		varMap := catalog.WithTimeframeVars(v.resolvedVarMap(), start, end)
 		q := catalog.SubstituteVariables(vs.def.Input, varMap)
 		cmds = append(cmds, v.ds.queryWithOptsContext(v.generationCtx, dashVarOwner{v: v, key: vs.def.Key}, v.seq, q, queryOpts{
 			maxRecords:     1000,
@@ -276,19 +316,19 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 			timeframeEnd:   end,
 		}))
 	}
-	if anyPending {
-		return tea.Batch(cmds...)
+	if tileCmd := v.startTileQueries(); tileCmd != nil {
+		cmds = append(cmds, tileCmd)
 	}
-	return v.startTileQueries()
+	return tea.Batch(cmds...)
 }
 
 func (v *dashboardView) startTileQueries() tea.Cmd {
 	v.prepareTileQueries()
-	return v.scheduleVisibleTiles(nil)
+	return v.scheduleVisibleTilesPreservingQueue(nil)
 }
 
 func (v *dashboardView) prepareTileQueries() {
-	now := catalog.Now()
+	now := v.generationTime()
 	resolvedMap := v.resolvedVarMap()
 	for _, st := range v.tiles {
 		if st.entry.Tile.Type != "data" {
@@ -320,8 +360,33 @@ func (v *dashboardView) prepareTileQueries() {
 		st.segments = dashboardExecSegments(
 			catalog.DashboardSegmentsForTile(st.entry.Tile, v.doc.Settings, dashboardCatalogSegments(v.ds.segments)),
 		)
+		fingerprint := tileLoadFingerprint(st)
+		if st.loadedFingerprint != fingerprint && (st.hasLoaded || st.loadedFingerprint != "") {
+			st.records = nil
+			st.err = nil
+			st.queryNotices = nil
+			st.notices = 0
+			st.hasLoaded = false
+			st.loadedFingerprint = ""
+			st.loadingFingerprint = ""
+			v.invalidateTileRangeCache()
+		}
+		st.queryFingerprint = fingerprint
 	}
 	v.tileQueriesPrepared = true
+}
+
+func (v *dashboardView) tileVariablesResolved(st *tileRenderState) bool {
+	known := make(map[string]bool, len(v.vars))
+	for _, vs := range v.vars {
+		known[vs.def.Key] = true
+	}
+	for _, dep := range catalog.VariableDeps(v.doc.QueryForTile(st.entry.Tile), known) {
+		if vs := v.varByKey[dep]; vs != nil && !vs.resolved {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *dashboardView) visibleTileIndices() []int {
@@ -334,12 +399,10 @@ func (v *dashboardView) visibleTileIndices() []int {
 	if v.width <= 0 || v.height <= 0 || len(v.tiles) == 0 {
 		return nil
 	}
-	headerLines := 1
-	if v.renderVarsBar(v.width) != "" {
-		headerLines++
-	}
-	bodyH := max(2, v.height-headerLines)
-	_ = v.renderGrid(v.width, bodyH)
+	width, height := max(20, v.width), max(4, v.height)
+	v.ensureTileRangeCache(width, height)
+	bodyH := max(2, height-v.tileRangeCache.headerLines)
+	v.adjustCachedGridScroll(bodyH)
 	start := v.scrollY
 	end := start + bodyH*2 - 1
 	var visible []int
@@ -352,6 +415,14 @@ func (v *dashboardView) visibleTileIndices() []int {
 }
 
 func (v *dashboardView) scheduleVisibleTiles(eligible map[int]bool) tea.Cmd {
+	return v.scheduleVisibleTilesWithQueuePolicy(eligible, false)
+}
+
+func (v *dashboardView) scheduleVisibleTilesPreservingQueue(eligible map[int]bool) tea.Cmd {
+	return v.scheduleVisibleTilesWithQueuePolicy(eligible, true)
+}
+
+func (v *dashboardView) scheduleVisibleTilesWithQueuePolicy(eligible map[int]bool, preserveQueue bool) tea.Cmd {
 	if !v.tileQueriesPrepared || v.generationCtx == nil || v.generationCtx.Err() != nil {
 		return nil
 	}
@@ -363,7 +434,7 @@ func (v *dashboardView) scheduleVisibleTiles(eligible map[int]bool) tea.Cmd {
 	queue := make([]int, 0, len(v.tileQueue))
 	queued := make(map[int]bool, len(v.tileQueue))
 	for _, idx := range v.tileQueue {
-		if visibleSet[idx] {
+		if preserveQueue || visibleSet[idx] {
 			queue = append(queue, idx)
 			queued[idx] = true
 		} else if idx >= 0 && idx < len(v.tiles) {
@@ -376,7 +447,8 @@ func (v *dashboardView) scheduleVisibleTiles(eligible map[int]bool) tea.Cmd {
 			continue
 		}
 		st := v.tiles[idx]
-		if st.entry.Tile.Type != "data" || st.loading || (st.hasLoaded && eligible == nil) {
+		if st.entry.Tile.Type != "data" || !v.tileVariablesResolved(st) ||
+			st.loading || (st.hasLoaded && eligible == nil) {
 			continue
 		}
 		st.queued = true
@@ -386,17 +458,19 @@ func (v *dashboardView) scheduleVisibleTiles(eligible map[int]bool) tea.Cmd {
 }
 
 func (v *dashboardView) dispatchTiles() tea.Cmd {
-	if len(v.tileQueue) == 0 || v.inFlight >= maxConcurrentTileQueries ||
+	if len(v.tileQueue) == 0 || v.inFlight >= maxConcurrentDashboardQueries ||
 		v.generationCtx == nil || v.generationCtx.Err() != nil {
 		return nil
 	}
 	var cmds []tea.Cmd
-	for len(v.tileQueue) > 0 && v.inFlight < maxConcurrentTileQueries {
+	for len(v.tileQueue) > 0 && v.inFlight < maxConcurrentDashboardQueries {
 		idx := v.tileQueue[0]
 		v.tileQueue = v.tileQueue[1:]
 		st := v.tiles[idx]
 		st.queued = false
 		st.loading = true
+		st.loadingFingerprint = st.queryFingerprint
+		v.invalidateTileRangeCache()
 		v.inFlight++
 
 		qopts := queryOpts{
@@ -418,6 +492,9 @@ func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 	known := make(map[string]bool, len(v.vars))
 	for _, vs := range v.vars {
 		known[vs.def.Key] = true
+		if vs.pinnedDefault() {
+			continue
+		}
 		if vs.loading {
 			vs.loading = false
 		}
@@ -425,7 +502,7 @@ func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 	for changed := true; changed; {
 		changed = false
 		for _, vs := range v.vars {
-			if vs.def.Type != "query" || vs.cycle || dirty[vs.def.Key] {
+			if vs.def.Type != "query" || vs.pinnedDefault() || dirty[vs.def.Key] {
 				continue
 			}
 			for _, dep := range catalog.VariableDeps(vs.def.Input, known) {
@@ -450,6 +527,7 @@ func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 				st.records = nil
 				st.err = nil
 				st.notices = 0
+				v.invalidateTileRangeCache()
 				break
 			}
 		}

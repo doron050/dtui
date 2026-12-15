@@ -1052,8 +1052,9 @@ implementation landed on cheaper, less brittle seams.)
   closures. Canned rows are injected via `seedRows`.
 - **Catalog-wide invariants**: `adr_invariants_test.go` walks every `Spec`
   and asserts the vision/ADR rules once: both exits (`c` echoes `dtctl`, `o`
-  has a web target), and the query budget (one primary query per open,
-  metadata not re-paid, backtracking free).
+  has a web target), and the catalog-view query budget (one primary query per
+  open, metadata not re-paid, backtracking free). Dashboard documents follow
+  the explicit, bounded exception in ADR-0021.
 - **Mutation testing**: `make mutation-diff` (CI, changed lines) and
   `make mutation` (weekly) run gremlins to check that tests assert logic,
   not just execute it. See CONTRIBUTING.md.

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Dynatrace/dtctl/pkg/exec"
@@ -314,6 +315,66 @@ func TestDashboardVariableBadgeAndFallbackIDTextIsSafe(t *testing.T) {
 	v.focus = 0
 	if card := v.renderTileCard(0, 60, false); strings.Contains(card, hostile) {
 		t.Errorf("tile card badge contains unsafe text: %q", card)
+	}
+}
+
+func TestDashboardVisibleTilesReuseRenderedRangeCache(t *testing.T) {
+	v := dashboardGalleryView(t)
+	v.View(80, 24)
+	if len(v.tileRanges) == 0 {
+		t.Fatal("dashboard view did not cache tile ranges")
+	}
+	sentinel := dashboardLineRange{start: 100_000, end: 100_000}
+	v.tileRanges[0] = sentinel
+	v.visibleTileIndices()
+	if v.tileRanges[0] != sentinel {
+		t.Fatalf("visible tile calculation re-rendered the grid: range = %+v, want cached %+v", v.tileRanges[0], sentinel)
+	}
+
+	v.buildTiles()
+	v.visibleTileIndices()
+	if len(v.tileRanges) != len(v.tiles) || v.tileRanges[0] == sentinel {
+		t.Fatalf("tile-set change did not rebuild range cache: ranges = %+v", v.tileRanges)
+	}
+}
+
+func TestDashboardVisibleLookaheadUsesRenderedSchemaNoticeHeight(t *testing.T) {
+	v := dashboardGalleryView(t)
+	v.doc.Version = 18
+	v.View(80, 24)
+	if len(v.tileRanges) == 0 {
+		t.Fatal("dashboard view did not cache tile ranges")
+	}
+	headerLines := lipgloss.Height(v.renderHeader(80)) +
+		lipgloss.Height(v.renderSchemaNotice(80)) +
+		lipgloss.Height(v.renderVarsBar(80))
+	bodyHeight := max(2, 24-headerLines)
+	last := len(v.tileRanges) - 1
+	sentinel := dashboardLineRange{
+		start: 2 * bodyHeight,
+		end:   2 * bodyHeight,
+	}
+	v.tileRanges[last] = sentinel
+	for _, idx := range v.visibleTileIndices() {
+		if idx == last {
+			t.Fatalf("lookahead included tile at line %d beyond rendered viewport header height %d", 2*bodyHeight, headerLines)
+		}
+	}
+	if v.tileRanges[last] != sentinel {
+		t.Fatalf("visible tile calculation re-rendered schema-notice ranges: %+v", v.tileRanges[last])
+	}
+}
+
+func TestDashboardVariableBarCollapsesWhitespace(t *testing.T) {
+	v := dashboardGalleryView(t)
+	if len(v.vars) == 0 {
+		t.Fatal("gallery fixture has no variables")
+	}
+	v.vars[0].def.Key = "multi\n line"
+	v.vars[0].selected = []string{"first\n\t second"}
+	bar := ansi.Strip(v.renderVarsBar(120))
+	if strings.Contains(bar, "\n") || !strings.Contains(bar, "$multi line=first second") {
+		t.Fatalf("variable bar did not collapse key/value whitespace: %q", bar)
 	}
 }
 

@@ -19,23 +19,26 @@ import (
 
 // tileRenderState carries one tile's fetched data and status for rendering.
 type tileRenderState struct {
-	entry            catalog.DashboardTileEntry
-	dql              string // resolved DQL after variable substitution
-	records          []map[string]any
-	queryNotices     []exec.QueryNotification
-	loading          bool
-	queued           bool
-	err              error
-	notices          int
-	mdCache          string
-	mdWidth          int
-	hasLoaded        bool
-	segments         []exec.FilterSegmentRef
-	showSegmentBadge bool
-	timeframeLabel   string
-	timeframeBadge   string
-	timeframeStart   string
-	timeframeEnd     string
+	entry              catalog.DashboardTileEntry
+	dql                string // resolved DQL after variable substitution
+	records            []map[string]any
+	queryNotices       []exec.QueryNotification
+	loading            bool
+	queued             bool
+	err                error
+	notices            int
+	mdCache            string
+	mdWidth            int
+	hasLoaded          bool
+	segments           []exec.FilterSegmentRef
+	queryFingerprint   string
+	loadingFingerprint string
+	loadedFingerprint  string
+	showSegmentBadge   bool
+	timeframeLabel     string
+	timeframeBadge     string
+	timeframeStart     string
+	timeframeEnd       string
 }
 
 var dashboardHexColorRe = regexp.MustCompile(`#([0-9a-fA-F]{6})`)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Dynatrace/dtctl/pkg/exec"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 )
@@ -320,5 +323,56 @@ func TestEchoQueryWithSegmentsPreservesDQLNewlinesAndQuotesArguments(t *testing.
 		" -S " + catalog.ShellSingleQuote("segment-'synthetic?environment=staging")
 	if got != want || !strings.Contains(got, "\n| filter") {
 		t.Errorf("echo = %q, want multiline POSIX-quoted command %q", got, want)
+	}
+}
+
+func TestEchoQueryUsesLosslessYAMLForUnsafeSegmentBindings(t *testing.T) {
+	dql := "fetch spans\n| filter service.name == \"synthetic\""
+	segments := []exec.FilterSegmentRef{{
+		ID: "segment-synthetic",
+		Variables: []exec.FilterSegmentVariable{
+			{Name: "services", Values: []string{"api,worker"}},
+			{Name: "filter", Values: []string{"a&b"}},
+			{Name: "prefix", Values: []string{" padded"}},
+			{Name: "expression", Values: []string{"x=y"}},
+		},
+	}}
+	got := (&dataSource{}).echoQueryWithSegments(dql, segments)
+	segmentsYAML, err := dashboardSegmentsYAML(segments)
+	if err != nil {
+		t.Fatalf("marshal segment YAML: %v", err)
+	}
+	wantPrefix := "printf '%s\\n' " + catalog.ShellSingleQuote(segmentsYAML) + " | dtctl query "
+	if !strings.HasPrefix(got, wantPrefix) {
+		t.Fatalf("unsafe segment command does not pipe YAML: %q", got)
+	}
+	var roundTrip []exec.FilterSegmentRef
+	if err := yaml.Unmarshal([]byte(segmentsYAML), &roundTrip); err != nil {
+		t.Fatalf("unmarshal generated segment YAML: %v\n%s", err, segmentsYAML)
+	}
+	if !reflect.DeepEqual(roundTrip, segments) {
+		t.Fatalf("segment YAML round-trip = %+v, want %+v", roundTrip, segments)
+	}
+	if !strings.Contains(got, " | dtctl query "+catalog.ShellSingleQuote(dql)) ||
+		!strings.HasSuffix(got, " --segments-file -") {
+		t.Fatalf("unsafe segment command does not preserve DQL and segments file: %q", got)
+	}
+	if strings.Contains(got, " -S ") {
+		t.Fatalf("unsafe segment command mixed -S with --segments-file: %q", got)
+	}
+}
+
+func TestEchoQueryKeepsInlineSafeSegments(t *testing.T) {
+	segments := []exec.FilterSegmentRef{{
+		ID: "segment-synthetic",
+		Variables: []exec.FilterSegmentVariable{{
+			Name:   "environment",
+			Values: []string{"staging"},
+		}},
+	}}
+	got := (&dataSource{}).echoQueryWithSegments("fetch spans", segments)
+	if !strings.Contains(got, " -S 'segment-synthetic?environment=staging'") ||
+		strings.Contains(got, "--segments-file") {
+		t.Fatalf("inline-safe segment command = %q, want -S without a segments file", got)
 	}
 }

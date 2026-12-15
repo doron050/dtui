@@ -66,15 +66,32 @@ type dashboardDocAPI interface {
 	Get(id string) (*document.Document, error)
 }
 
+type dashboardDocResult struct {
+	doc *document.Document
+	err error
+}
+
 func dashboardDocSource(h dashboardDocAPI) tui.Source {
-	return func(_ context.Context, _ catalog.Scope, id string) ([]map[string]any, error) {
+	return func(ctx context.Context, _ catalog.Scope, id string) ([]map[string]any, error) {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return nil, fmt.Errorf("dashboard id is required")
 		}
-		doc, err := h.Get(id)
-		if err != nil {
-			return nil, err
+		result := make(chan dashboardDocResult, 1)
+		go func() {
+			doc, err := h.Get(id)
+			result <- dashboardDocResult{doc: doc, err: err}
+		}()
+		var doc *document.Document
+		select {
+		case <-ctx.Done():
+			// Get has no context; return now and discard its late result.
+			return nil, ctx.Err()
+		case got := <-result:
+			doc = got.doc
+			if got.err != nil {
+				return nil, got.err
+			}
 		}
 		rec := map[string]any{
 			"id":          doc.ID,

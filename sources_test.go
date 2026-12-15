@@ -192,6 +192,17 @@ type fakeDashboardDocAPI struct {
 	err   error
 }
 
+type blockingDashboardDocAPI struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (f *blockingDashboardDocAPI) Get(id string) (*document.Document, error) {
+	close(f.started)
+	<-f.release
+	return &document.Document{ID: id}, nil
+}
+
 func (f *fakeDashboardDocAPI) Get(id string) (*document.Document, error) {
 	f.gotID = id
 	return f.doc, f.err
@@ -214,6 +225,33 @@ func TestDashboardDocSourceFetchesContent(t *testing.T) {
 	}
 	if _, err := dashboardDocSource(api)(context.Background(), catalog.Scope{}, "  "); err == nil {
 		t.Fatal("expected error for empty dashboard id")
+	}
+}
+
+func TestDashboardDocSourceReturnsOnContextCancellation(t *testing.T) {
+	api := &blockingDashboardDocAPI{started: make(chan struct{}), release: make(chan struct{})}
+	defer close(api.release)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := dashboardDocSource(api)(ctx, catalog.Scope{}, "dashboard-synthetic-blocked")
+		result <- err
+	}()
+
+	select {
+	case <-api.started:
+	case <-time.After(time.Second):
+		t.Fatal("document GET did not start")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("source error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("source waited for the blocking document GET after cancellation")
 	}
 }
 

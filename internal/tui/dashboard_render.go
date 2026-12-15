@@ -16,6 +16,14 @@ type dashboardLineRange struct {
 	end   int
 }
 
+type dashboardViewportCache struct {
+	width       int
+	height      int
+	generation  uint64
+	headerLines int
+	valid       bool
+}
+
 // --- View --------------------------------------------------------------------
 
 func (v *dashboardView) View(width, height int) string {
@@ -27,17 +35,15 @@ func (v *dashboardView) View(width, height int) string {
 		height = 4
 	}
 
+	header, schemaNotice, varsBar, headerLines := v.renderChrome(width)
 	var b strings.Builder
-	b.WriteString(v.renderHeader(width) + "\n")
-	headerLines := 1
-	if notice := v.renderSchemaNotice(width); notice != "" {
-		b.WriteString(notice + "\n")
-		headerLines++
+	b.WriteString(header + "\n")
+	if schemaNotice != "" {
+		b.WriteString(schemaNotice + "\n")
 	}
 
-	if bar := v.renderVarsBar(width); bar != "" {
-		b.WriteString(bar + "\n")
-		headerLines++
+	if varsBar != "" {
+		b.WriteString(varsBar + "\n")
 	}
 	bodyH := max(2, height-headerLines)
 
@@ -62,7 +68,68 @@ func (v *dashboardView) View(width, height int) string {
 		return b.String()
 	}
 	b.WriteString(v.renderGrid(width, bodyH))
+	v.cacheTileRanges(width, height, headerLines)
 	return b.String()
+}
+
+func (v *dashboardView) renderChrome(width int) (header, schemaNotice, varsBar string, headerLines int) {
+	header = v.renderHeader(width)
+	schemaNotice = v.renderSchemaNotice(width)
+	varsBar = v.renderVarsBar(width)
+	headerLines = lipgloss.Height(header)
+	if schemaNotice != "" {
+		headerLines += lipgloss.Height(schemaNotice)
+	}
+	if varsBar != "" {
+		headerLines += lipgloss.Height(varsBar)
+	}
+	return
+}
+
+func (v *dashboardView) cacheTileRanges(width, height, headerLines int) {
+	v.tileRangeCache = dashboardViewportCache{
+		width:       width,
+		height:      height,
+		generation:  v.tileSetGeneration,
+		headerLines: headerLines,
+		valid:       true,
+	}
+}
+
+func (v *dashboardView) invalidateTileRangeCache() {
+	v.tileRangeCache.valid = false
+}
+
+func (v *dashboardView) ensureTileRangeCache(width, height int) {
+	cache := v.tileRangeCache
+	if cache.valid && cache.width == width && cache.height == height &&
+		cache.generation == v.tileSetGeneration && len(v.tileRanges) == len(v.tiles) {
+		return
+	}
+	_, _, _, headerLines := v.renderChrome(width)
+	v.renderGrid(width, max(2, height-headerLines))
+	v.cacheTileRanges(width, height, headerLines)
+}
+
+func (v *dashboardView) adjustCachedGridScroll(bodyH int) {
+	if v.focus >= 0 && v.focus < len(v.tileRanges) {
+		focused := v.tileRanges[v.focus]
+		if focused.start < v.scrollY {
+			v.scrollY = focused.start
+		} else if focused.end >= v.scrollY+bodyH {
+			v.scrollY = focused.end - bodyH + 1
+		}
+	}
+	totalLines := 0
+	for _, r := range v.tileRanges {
+		totalLines = max(totalLines, r.end+1)
+	}
+	if maxScroll := max(0, totalLines-bodyH); v.scrollY > maxScroll {
+		v.scrollY = maxScroll
+	}
+	if v.scrollY < 0 {
+		v.scrollY = 0
+	}
 }
 
 func (v *dashboardView) renderHeader(width int) string {
@@ -110,11 +177,13 @@ func (v *dashboardView) renderVarsBar(width int) string {
 		if !vs.def.IsVisible() {
 			continue
 		}
-		key := catalog.SafeText(vs.def.Key)
+		key := strings.Join(strings.Fields(catalog.SafeText(vs.def.Key)), " ")
 		var valStr string
 		switch {
 		case vs.cycle:
 			valStr = theme.Error.Render("cycle; default")
+		case vs.budgetFallback:
+			valStr = theme.Error.Render("budget; default")
 		case vs.loading:
 			valStr = theme.Spinner.Render(theme.Spin())
 		case vs.err != nil:
@@ -124,7 +193,8 @@ func (v *dashboardView) renderVarsBar(width int) string {
 		case len(vs.selected) == 0:
 			valStr = theme.Dim.Render("∅")
 		case len(vs.selected) == 1:
-			valStr = theme.HeaderVal.Render(ansi.Truncate(catalog.SafeText(vs.selected[0]), 20, "…"))
+			value := strings.Join(strings.Fields(catalog.SafeText(vs.selected[0])), " ")
+			valStr = theme.HeaderVal.Render(ansi.Truncate(value, 20, "…"))
 		default:
 			valStr = theme.HeaderVal.Render(fmt.Sprintf("%d selected", len(vs.selected)))
 		}

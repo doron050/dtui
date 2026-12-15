@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -24,14 +25,19 @@ type dashTileOwner struct {
 }
 
 type dashVarState struct {
-	def      catalog.DashboardVariable
-	options  []string
-	selected []string
-	allSel   bool
-	resolved bool
-	loading  bool
-	err      error
-	cycle    bool
+	def            catalog.DashboardVariable
+	options        []string
+	selected       []string
+	allSel         bool
+	resolved       bool
+	loading        bool
+	err            error
+	cycle          bool
+	budgetFallback bool
+}
+
+func (vs *dashVarState) pinnedDefault() bool {
+	return vs.cycle || vs.budgetFallback
 }
 
 type varPickerMode int
@@ -59,6 +65,7 @@ type dashboardView struct {
 	viewCancel       context.CancelFunc
 	generationCtx    context.Context
 	generationCancel context.CancelFunc
+	generationNow    time.Time
 	suspended        bool
 
 	doc        *catalog.DashboardDoc
@@ -71,8 +78,11 @@ type dashboardView struct {
 	tiles               []*tileRenderState
 	rowIndices          [][]int // visual layout rows -> indices into tiles
 	tileRanges          []dashboardLineRange
+	tileSetGeneration   uint64
+	tileRangeCache      dashboardViewportCache
 	tileQueue           []int
 	inFlight            int
+	variableQueriesRun  int
 	tileQueriesPrepared bool
 
 	focus      int // focused tile index
@@ -109,9 +119,29 @@ func newDashboardView(ds *dataSource, id, name string, rec map[string]any, tf ca
 	}
 }
 
+func (v *dashboardView) generationTime() time.Time {
+	if !v.generationNow.IsZero() {
+		return v.generationNow
+	}
+	return catalog.Now()
+}
+
 func (v *dashboardView) Init() tea.Cmd { return v.Refresh() }
 
 func (v *dashboardView) Refresh() tea.Cmd {
+	if v.suspended {
+		if v.doc != nil {
+			v.invalidateTileQueries()
+			for _, vs := range v.vars {
+				if vs.def.Type == "query" && !vs.pinnedDefault() {
+					vs.resolved = false
+					vs.loading = false
+					vs.err = nil
+				}
+			}
+		}
+		return nil
+	}
 	if v.doc == nil || v.docLoading {
 		return v.loadDocument()
 	}
@@ -127,12 +157,12 @@ func (v *dashboardView) Refresh() tea.Cmd {
 	v.beginGeneration()
 	hasPendingVariable := false
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && vs.loading {
+		if vs.def.Type == "query" && !vs.pinnedDefault() && vs.loading {
 			vs.loading = false
 			vs.resolved = false
 			vs.err = nil
 		}
-		if vs.def.Type == "query" && !vs.resolved {
+		if vs.def.Type == "query" && !vs.pinnedDefault() && !vs.resolved {
 			hasPendingVariable = true
 		}
 	}
@@ -151,7 +181,7 @@ func (v *dashboardView) SetTimeframe(tf catalog.Timeframe) tea.Cmd {
 		if v.doc != nil {
 			v.invalidateTileQueries()
 			for _, vs := range v.vars {
-				if vs.def.Type == "query" {
+				if vs.def.Type == "query" && !vs.pinnedDefault() {
 					vs.resolved = false
 					vs.loading = false
 					vs.err = nil
@@ -347,7 +377,7 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 			if parsed, ok := catalog.ParseDashboardTimeframe(
 				doc.Settings.DefaultTimeframe.Value.From,
 				doc.Settings.DefaultTimeframe.Value.To,
-				catalog.Now(),
+				v.generationTime(),
 			); ok {
 				v.tf = parsed
 			}
@@ -363,6 +393,9 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 		vs := v.varByKey[owner.key]
 		if vs == nil {
 			return nil
+		}
+		if v.inFlight > 0 {
+			v.inFlight--
 		}
 		vs.loading = false
 		vs.resolved = true
@@ -383,14 +416,17 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 		st := v.tiles[owner.idx]
 		st.loading = false
 		st.hasLoaded = true
+		st.loadedFingerprint = st.loadingFingerprint
+		st.loadingFingerprint = ""
 		st.records = msg.records
 		st.queryNotices = append([]exec.QueryNotification(nil), msg.notices...)
 		st.err = msg.err
 		st.notices = len(msg.notices)
+		v.invalidateTileRangeCache()
 		if v.inFlight > 0 {
 			v.inFlight--
 		}
-		return v.dispatchTiles()
+		return v.dispatchPendingVarsOrTiles()
 	}
 	return nil
 }

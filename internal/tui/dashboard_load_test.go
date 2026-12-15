@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/Dynatrace/dtctl/pkg/exec"
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 )
 
@@ -99,7 +100,7 @@ func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 			want[dashboardQuerySlug(v.doc.QueryForTile(v.tiles[idx].entry.Tile))] = true
 		}
 	}
-	wantInFlight := min(maxConcurrentTileQueries, len(want))
+	wantInFlight := min(maxConcurrentDashboardQueries, len(want))
 	if v.inFlight != wantInFlight {
 		t.Fatalf("initial in-flight tile queries = %d, want %d (visible/lookahead tile count %d)", v.inFlight, wantInFlight, len(want))
 	}
@@ -129,16 +130,20 @@ func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 	if !strings.Contains(strings.Join(queries[before:], "\n"), `tile == "tile-42"`) {
 		t.Fatalf("end-of-grid query not issued after scrolling: %v", queries[before:])
 	}
-	if v.inFlight > maxConcurrentTileQueries {
-		t.Fatalf("in-flight tile queries = %d, exceeds limit %d", v.inFlight, maxConcurrentTileQueries)
+	if v.inFlight > maxConcurrentDashboardQueries {
+		t.Fatalf("in-flight tile queries = %d, exceeds limit %d", v.inFlight, maxConcurrentDashboardQueries)
 	}
 
+	refreshable := make(map[int]bool)
+	for idx, st := range v.tiles {
+		refreshable[idx] = st.hasLoaded || st.loading || st.queued
+	}
 	before = len(queries)
 	refresh := v.Refresh()
 	wantRefresh := map[string]bool{}
 	lookaheadEnd = v.scrollY + 2*max(2, v.height-1) - 1
 	for idx, r := range v.tileRanges {
-		if r.start <= lookaheadEnd && r.end >= v.scrollY && v.tiles[idx].hasLoaded {
+		if r.start <= lookaheadEnd && r.end >= v.scrollY && refreshable[idx] {
 			wantRefresh[dashboardQuerySlug(v.doc.QueryForTile(v.tiles[idx].entry.Tile))] = true
 		}
 	}
@@ -148,7 +153,14 @@ func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 		gotRefresh[dashboardQuerySlug(query)] = true
 	}
 	if len(gotRefresh) != len(wantRefresh) {
-		t.Fatalf("refresh queried %d tiles, want %d loaded tiles in range: got %v, want %v", len(gotRefresh), len(wantRefresh), gotRefresh, wantRefresh)
+		var loaded []int
+		for idx, st := range v.tiles {
+			if st.hasLoaded {
+				loaded = append(loaded, idx)
+			}
+		}
+		t.Fatalf("refresh queried %d tiles, want %d loaded tiles in range: got %v, want %v (scrollY=%d loaded=%v)",
+			len(gotRefresh), len(wantRefresh), gotRefresh, wantRefresh, v.scrollY, loaded)
 	}
 	for slug := range wantRefresh {
 		if !gotRefresh[slug] {
@@ -388,6 +400,349 @@ func TestDashboardVariableCyclesUseDefaultsAndStillRunTiles(t *testing.T) {
 	}
 	if !v.tiles[0].hasLoaded {
 		t.Fatal("cycle prevented the dashboard tile from running")
+	}
+}
+
+func TestDashboardCycleDefaultsStayPinnedAfterTimeframeChange(t *testing.T) {
+	tileQueries := 0
+	v := newDashboardView(&dataSource{
+		runFn: func(dql string) ([]map[string]any, error) {
+			if strings.Contains(dql, "| fields count") {
+				tileQueries++
+			}
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-cycle-timeframe", "Synthetic cycle timeframe", nil, catalog.DefaultTimeframe)
+	v.doc = &catalog.DashboardDoc{
+		Variables: []catalog.DashboardVariable{
+			{Key: "First", Type: "query", Input: `fetch spans | filter name == $Second`, DefaultValue: catalog.DashboardValue{"first-default"}},
+			{Key: "Second", Type: "query", Input: `fetch spans | filter name == $First`, DefaultValue: catalog.DashboardValue{"second-default"}},
+		},
+		Tiles: map[string]catalog.DashboardTile{
+			"1": {Type: "data", Title: "Cycle fallback", Query: `fetch spans | filter first == $First and second == $Second | fields count`, Visualization: "singleValue"},
+		},
+		Layouts: map[string]catalog.DashboardLayout{"1": {X: 0, Y: 0, W: 24, H: 1}},
+	}
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 120, height: 36})
+	v.beginGeneration()
+	driveCmd(v, v.dispatchPendingVarsOrTiles())
+	if tileQueries != 1 {
+		t.Fatalf("initial tile queries = %d, want 1", tileQueries)
+	}
+
+	tf := catalog.DefaultTimeframe
+	tf.Label = "synthetic-next-window"
+	driveCmd(v, v.SetTimeframe(tf))
+
+	if tileQueries != 2 || !v.tiles[0].hasLoaded {
+		t.Fatalf("after timeframe change, tile queries = %d and loaded = %v; want 2 and true", tileQueries, v.tiles[0].hasLoaded)
+	}
+	for _, key := range []string{"First", "Second"} {
+		if !v.varByKey[key].cycle || !v.varByKey[key].resolved {
+			t.Errorf("cycle variable %s was not kept resolved: %+v", key, v.varByKey[key])
+		}
+	}
+}
+
+func dashboardQueryBudgetDoc(queryVarCount int) *catalog.DashboardDoc {
+	variables := make([]catalog.DashboardVariable, 0, queryVarCount)
+	for i := 1; i <= queryVarCount; i++ {
+		variables = append(variables, catalog.DashboardVariable{
+			Key:          fmt.Sprintf("Var%02d", i),
+			Type:         "query",
+			Input:        fmt.Sprintf("fetch spans | fields option_%02d", i),
+			DefaultValue: catalog.DashboardValue{fmt.Sprintf("default_%02d", i)},
+		})
+	}
+	return &catalog.DashboardDoc{
+		Variables: variables,
+		Tiles: map[string]catalog.DashboardTile{
+			"1": {Type: "data", Title: "Independent tile", Query: "fetch spans | fields count", Visualization: "singleValue"},
+		},
+		Layouts: map[string]catalog.DashboardLayout{"1": {X: 0, Y: 0, W: 24, H: 1}},
+	}
+}
+
+func TestDashboardVariableQueryBudgetSharesFiveSlotsAndFallsBackAfterTen(t *testing.T) {
+	var variableQueries int
+	v := newDashboardView(&dataSource{
+		runFn: func(dql string) ([]map[string]any, error) {
+			if strings.Contains(dql, "fields option_") {
+				variableQueries++
+				return []map[string]any{{"option": "choice"}}, nil
+			}
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-budget", "Synthetic budget", nil, catalog.DefaultTimeframe)
+	v.doc = dashboardQueryBudgetDoc(12)
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 120, height: 36})
+	v.beginGeneration()
+
+	first := v.dispatchPendingVarsOrTiles()
+	if first == nil {
+		t.Fatal("initial dashboard work returned no command")
+	}
+	msg := first()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("initial dashboard command = %T, want a query batch", msg)
+	}
+	if len(batch) > 5 || v.inFlight > 5 {
+		t.Fatalf("initial work scheduled %d commands and %d in flight, want at most 5", len(batch), v.inFlight)
+	}
+
+	maxInFlight := v.inFlight
+	var run func(tea.Cmd)
+	run = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		if v.inFlight > maxInFlight {
+			maxInFlight = v.inFlight
+		}
+		if v.inFlight > 5 {
+			t.Fatalf("dashboard has %d queries in flight, limit is 5", v.inFlight)
+		}
+		result := cmd()
+		if batch, ok := result.(tea.BatchMsg); ok {
+			if len(batch) > 5 {
+				t.Fatalf("query batch has %d commands, limit is 5", len(batch))
+			}
+			for _, sub := range batch {
+				run(sub)
+			}
+			return
+		}
+		run(v.Update(result))
+	}
+	for _, sub := range batch {
+		run(sub)
+	}
+
+	if maxInFlight > 5 || v.inFlight != 0 {
+		t.Fatalf("maximum in-flight = %d, final = %d; want <= 5 and 0", maxInFlight, v.inFlight)
+	}
+	if got := strings.Count(ansi.Strip(v.renderVarsBar(1000)), "budget; default"); got != 2 {
+		t.Fatalf("variable bar has %d budget notices, want 2: %q", got, ansi.Strip(v.renderVarsBar(1000)))
+	}
+	if variableQueries != 10 {
+		t.Fatalf("variable queries = %d, want exactly 10", variableQueries)
+	}
+}
+
+func TestDashboardVariableAndTileQueriesShareFiveSlots(t *testing.T) {
+	v := newDashboardView(&dataSource{
+		runFn: func(string) ([]map[string]any, error) {
+			return []map[string]any{{"option": "choice"}, {"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-mixed-budget", "Synthetic mixed budget", nil, catalog.DefaultTimeframe)
+	v.doc = dashboardQueryBudgetDoc(4)
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 120, height: 36})
+	v.beginGeneration()
+
+	cmd := v.dispatchPendingVarsOrTiles()
+	if cmd == nil {
+		t.Fatal("initial dashboard work returned no command")
+	}
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("initial dashboard command = %T, want a mixed query batch", msg)
+	}
+	if len(batch) != 5 || v.inFlight != 5 {
+		t.Fatalf("mixed work scheduled %d commands and %d in flight, want 5 of each", len(batch), v.inFlight)
+	}
+	var variables, tiles int
+	for _, sub := range batch {
+		result, ok := sub().(dataMsg)
+		if !ok {
+			t.Fatalf("query returned %T, want dataMsg", result)
+		}
+		switch result.owner.(type) {
+		case dashVarOwner:
+			variables++
+		case dashTileOwner:
+			tiles++
+		}
+	}
+	if variables != 4 || tiles != 1 {
+		t.Fatalf("mixed query batch has %d variable and %d tile queries, want 4 and 1", variables, tiles)
+	}
+}
+
+func TestDashboardScopeChangeInvalidatesOffscreenTileBeforeItRenders(t *testing.T) {
+	var firstTileQueries int
+	newScope := false
+	v := newDashboardView(&dataSource{
+		runFn: func(dql string) ([]map[string]any, error) {
+			if strings.Contains(dql, `tile == "tile-01"`) {
+				firstTileQueries++
+				row := "old-scope-row"
+				if newScope {
+					row = "new-scope-row"
+				}
+				return []map[string]any{{"status": row}}, nil
+			}
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-segment-refresh", "Synthetic segment refresh", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 42)
+	firstTile := v.doc.Tiles["1"]
+	firstTile.Visualization = "table"
+	v.doc.Tiles["1"] = firstTile
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 80, height: 20})
+	v.beginGeneration()
+	driveCmd(v, v.dispatchPendingVarsOrTiles())
+	if firstTileQueries != 1 || len(v.tiles[0].records) == 0 {
+		t.Fatalf("initial tile query count = %d, records = %+v; want one loaded result", firstTileQueries, v.tiles[0].records)
+	}
+
+	driveCmd(v, v.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'G'}}))
+	for _, idx := range v.visibleTileIndices() {
+		if idx == 0 {
+			t.Fatal("tile 1 remained in range after scrolling to the end")
+		}
+	}
+
+	newScope = true
+	v.ds.segments = []exec.FilterSegmentRef{{ID: "segment-synthetic-next"}}
+	driveCmd(v, v.Refresh())
+	if v.tiles[0].hasLoaded || len(v.tiles[0].records) != 0 {
+		t.Fatalf("offscreen tile retained stale rows after scope change: loaded=%v records=%+v",
+			v.tiles[0].hasLoaded, v.tiles[0].records)
+	}
+	if rendered := ansi.Strip(v.renderTileCard(0, 80, false)); strings.Contains(rendered, "old-scope-row") {
+		t.Fatalf("stale offscreen rows still render after scope change: %q", rendered)
+	}
+	if got := len(v.tiles[0].segments); got != 1 || v.tiles[0].segments[0].ID != "segment-synthetic-next" {
+		t.Fatalf("offscreen tile segments = %+v, want the new global segment", v.tiles[0].segments)
+	}
+
+	driveCmd(v, v.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}}))
+	if !v.tiles[0].hasLoaded || firstTileQueries != 2 {
+		t.Fatalf("returning tile loaded=%v with %d queries; want a fresh second query", v.tiles[0].hasLoaded, firstTileQueries)
+	}
+	if !strings.Contains(ansi.Strip(v.renderTileCard(0, 80, false)), "new-scope-row") {
+		t.Fatal("tile did not render the result for the new segment scope")
+	}
+}
+
+func TestDashboardTileLoadFingerprintIncludesEffectiveOptions(t *testing.T) {
+	base := &tileRenderState{
+		dql:            "fetch spans",
+		timeframeStart: "start",
+		timeframeEnd:   "end",
+		segments: []exec.FilterSegmentRef{{
+			ID: "segment-synthetic",
+			Variables: []exec.FilterSegmentVariable{{
+				Name:   "environment",
+				Values: []string{"staging"},
+			}},
+		}},
+	}
+	want := tileLoadFingerprint(base)
+	clone := func() *tileRenderState {
+		out := *base
+		out.segments = append([]exec.FilterSegmentRef(nil), base.segments...)
+		out.segments[0].Variables = append([]exec.FilterSegmentVariable(nil), base.segments[0].Variables...)
+		out.segments[0].Variables[0].Values = append([]string(nil), base.segments[0].Variables[0].Values...)
+		return &out
+	}
+	tests := []struct {
+		name   string
+		mutate func(*tileRenderState)
+	}{
+		{name: "DQL", mutate: func(st *tileRenderState) { st.dql = "fetch logs" }},
+		{name: "timeframe start", mutate: func(st *tileRenderState) { st.timeframeStart = "other-start" }},
+		{name: "timeframe end", mutate: func(st *tileRenderState) { st.timeframeEnd = "other-end" }},
+		{name: "segment ID", mutate: func(st *tileRenderState) { st.segments[0].ID = "segment-other" }},
+		{name: "segment variable", mutate: func(st *tileRenderState) { st.segments[0].Variables[0].Values[0] = "production" }},
+		{name: "max records", mutate: func(st *tileRenderState) { st.entry.Tile.QuerySettings.MaxResultRecords = 25 }},
+		{name: "scan limit", mutate: func(st *tileRenderState) { st.entry.Tile.QuerySettings.DefaultScanLimitGbytes = 2.5 }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := clone()
+			tc.mutate(st)
+			if got := tileLoadFingerprint(st); got == want {
+				t.Errorf("fingerprint did not change after changing %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestDashboardTileTimeframeFingerprintStaysStableWithinGeneration(t *testing.T) {
+	previousNow := catalog.Now
+	now := time.Date(2026, time.December, 14, 12, 0, 0, 0, time.UTC)
+	catalog.Now = func() time.Time { return now }
+	t.Cleanup(func() { catalog.Now = previousNow })
+
+	v := newDashboardView(&dataSource{}, "dashboard-synthetic-generation-clock", "Generation clock", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 1)
+	v.buildTiles()
+	v.beginGeneration()
+	t.Cleanup(func() {
+		if v.generationCancel != nil {
+			v.generationCancel()
+		}
+		if v.viewCancel != nil {
+			v.viewCancel()
+		}
+	})
+	v.prepareTileQueries()
+	firstFingerprint := v.tiles[0].queryFingerprint
+
+	now = now.Add(time.Second)
+	v.prepareTileQueries()
+	if got := v.tiles[0].queryFingerprint; got != firstFingerprint {
+		t.Fatalf("tile fingerprint changed within one generation as the clock advanced: %q != %q",
+			got, firstFingerprint)
+	}
+}
+
+func TestDashboardSegmentRefreshDefersSuspendedViewUntilRestore(t *testing.T) {
+	queryCount := 0
+	v := newDashboardView(&dataSource{
+		runFn: func(string) ([]map[string]any, error) {
+			queryCount++
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-suspended-segments", "Synthetic suspended segments", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 1)
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 80, height: 20})
+	v.beginGeneration()
+	driveCmd(v, v.dispatchPendingVarsOrTiles())
+	if queryCount != 1 {
+		t.Fatalf("initial query count = %d, want 1", queryCount)
+	}
+
+	v.Suspend()
+	a := &app{
+		ds:     v.ds,
+		stack:  []viewModel{&problemOverview{}},
+		prev:   []viewModel{v},
+		width:  80,
+		height: 24,
+	}
+	driveCmd(v, a.applySegments([]SegmentOption{{UID: "segment-synthetic-refresh"}}))
+	if queryCount != 1 || !v.suspended {
+		t.Fatalf("segment refresh ran %d queries and suspended=%v; want 1 and true", queryCount, v.suspended)
+	}
+
+	_, restore := a.Update(key("-"))
+	driveCmd(v, restore)
+	if queryCount != 2 || v.suspended {
+		t.Fatalf("restoring dashboard ran %d queries and suspended=%v; want 2 and false", queryCount, v.suspended)
 	}
 }
 

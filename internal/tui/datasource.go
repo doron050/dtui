@@ -9,6 +9,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/Dynatrace/dtctl/pkg/exec"
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 )
@@ -120,6 +122,14 @@ func (d *dataSource) echoQueryWithOpts(dql string, opts queryOpts) string {
 	if opts.timeframeEnd != "" {
 		out += " --default-timeframe-end " + catalog.ShellSingleQuote(opts.timeframeEnd)
 	}
+	if len(opts.segments) > 0 && !dashboardSegmentsInlineSafe(opts.segments) {
+		segmentsYAML, err := dashboardSegmentsYAML(opts.segments)
+		if err != nil {
+			return ""
+		}
+		return "printf '%s\\n' " + catalog.ShellSingleQuote(segmentsYAML) +
+			" | " + out + " --segments-file -"
+	}
 	for _, ref := range opts.segments {
 		arg := ref.ID
 		if len(ref.Variables) > 0 {
@@ -132,6 +142,34 @@ func (d *dataSource) echoQueryWithOpts(dql string, opts queryOpts) string {
 		out += " -S " + catalog.ShellSingleQuote(arg)
 	}
 	return out
+}
+
+func dashboardSegmentsYAML(segments []exec.FilterSegmentRef) (string, error) {
+	data, err := yaml.Marshal(segments)
+	return string(data), err
+}
+
+func dashboardSegmentsInlineSafe(segments []exec.FilterSegmentRef) bool {
+	inlineSafe := func(value string) bool {
+		return value != "" && strings.TrimSpace(value) == value &&
+			!strings.ContainsAny(value, ",&=?\r\n")
+	}
+	for _, segment := range segments {
+		if !inlineSafe(segment.ID) {
+			return false
+		}
+		for _, variable := range segment.Variables {
+			if !inlineSafe(variable.Name) || len(variable.Values) == 0 {
+				return false
+			}
+			for _, value := range variable.Values {
+				if !inlineSafe(value) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // dictOwner tags the one-shot dictionary fetch; the app routes its result
