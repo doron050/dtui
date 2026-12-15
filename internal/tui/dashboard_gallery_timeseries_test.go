@@ -15,10 +15,26 @@ import (
 )
 
 func TestDashboardColoredSparklineBoundaryLevels(t *testing.T) {
-	values := stabilizeDashboardSparkline(resampleDashboardSparkline([]float64{0, 1}, 8))
+	values := stabilizeDashboardSparkline(resampleSeries([]float64{0, 1}, 8))
 	got := ansi.Strip(output.RenderColoredSparkline(values, len(values)))
 	if want := "▁▂▃▄▅▆▇█"; got != want {
 		t.Fatalf("colored sparkline = %q, want %q", got, want)
+	}
+}
+
+func TestDashboardSparklineWithNullGapRenders(t *testing.T) {
+	st := dashboardGalleryTileState(t, "single-sparkline")
+	values := resampleSeries(dashFloatSeries(st.records[0]["value"]), 36)
+	hasGap := false
+	for _, value := range values {
+		hasGap = hasGap || math.IsNaN(value)
+	}
+	if !hasGap {
+		t.Fatal("resampling erased the null gap")
+	}
+	lines := renderSingleValueTile(st, 40, 8)
+	if len(lines) < 3 || ansi.StringWidth(lines[2]) != 37 {
+		t.Fatalf("single-value tile did not render a full sparkline: %q", ansi.Strip(strings.Join(lines, "\n")))
 	}
 }
 

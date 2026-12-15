@@ -118,7 +118,7 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 				sparkW = 36
 			}
 			if sparkW >= 6 {
-				arr = resampleDashboardSparkline(arr, sparkW)
+				arr = resampleSeries(arr, sparkW)
 				arr = stabilizeDashboardSparkline(arr)
 				out = append(out, " "+output.RenderColoredSparkline(arr, sparkW))
 			}
@@ -143,39 +143,7 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 	return clampLines(out, maxLines)
 }
 
-func resampleDashboardSparkline(values []float64, target int) []float64 {
-	if len(values) == 0 || target <= 0 || len(values) == target {
-		return values
-	}
-	if target == 1 {
-		return []float64{values[len(values)-1]}
-	}
-
-	result := make([]float64, target)
-	ratio := float64(len(values)-1) / float64(target-1)
-	for i := range target {
-		position := float64(i) * ratio
-		lower := int(position)
-		upper := lower + 1
-		if upper >= len(values) {
-			result[i] = values[len(values)-1]
-			continue
-		}
-
-		lowerValue, upperValue := values[lower], values[upper]
-		switch {
-		case math.IsNaN(lowerValue):
-			result[i] = upperValue
-		case math.IsNaN(upperValue):
-			result[i] = lowerValue
-		default:
-			fraction := position - float64(lower)
-			result[i] = math.FMA(fraction, upperValue-lowerValue, lowerValue)
-		}
-	}
-	return result
-}
-
+// stabilizeDashboardSparkline nudges glyph-boundary values to level midpoints so FMA and non-FMA platforms render the same glyph.
 func stabilizeDashboardSparkline(values []float64) []float64 {
 	if len(values) == 0 {
 		return values
