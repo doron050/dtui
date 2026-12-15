@@ -119,6 +119,7 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 			}
 			if sparkW >= 6 {
 				arr = resampleDashboardSparkline(arr, sparkW)
+				arr = stabilizeDashboardSparkline(arr)
 				out = append(out, " "+output.RenderColoredSparkline(arr, sparkW))
 			}
 		}
@@ -170,6 +171,44 @@ func resampleDashboardSparkline(values []float64, target int) []float64 {
 		default:
 			fraction := position - float64(lower)
 			result[i] = math.FMA(fraction, upperValue-lowerValue, lowerValue)
+		}
+	}
+	return result
+}
+
+func stabilizeDashboardSparkline(values []float64) []float64 {
+	if len(values) == 0 {
+		return values
+	}
+	minValue, maxValue := values[0], values[0]
+	for _, value := range values {
+		if value < minValue {
+			minValue = value
+		}
+		if value > maxValue {
+			maxValue = value
+		}
+	}
+	valueRange := maxValue - minValue
+	if math.IsNaN(valueRange) || math.IsInf(valueRange, 0) || valueRange == 0 {
+		return values
+	}
+
+	levels := float64(len(output.SparkCharsBlock) - 1)
+	result := append([]float64(nil), values...)
+	for i, value := range values {
+		level := (value - minValue) / valueRange * levels
+		nearest := math.Round(level)
+		if math.IsNaN(level) || math.IsInf(level, 0) || math.Abs(level-nearest) > 1e-12 {
+			continue
+		}
+		switch {
+		case nearest <= 0:
+			result[i] = minValue
+		case nearest >= levels:
+			result[i] = maxValue
+		default:
+			result[i] = minValue + (nearest+0.5)/levels*valueRange
 		}
 	}
 	return result

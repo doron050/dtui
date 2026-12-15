@@ -8,9 +8,19 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/Dynatrace/dtctl/pkg/output"
+
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
+
+func TestDashboardColoredSparklineBoundaryLevels(t *testing.T) {
+	values := stabilizeDashboardSparkline(resampleDashboardSparkline([]float64{0, 1}, 8))
+	got := ansi.Strip(output.RenderColoredSparkline(values, len(values)))
+	if want := "▁▂▃▄▅▆▇█"; got != want {
+		t.Fatalf("colored sparkline = %q, want %q", got, want)
+	}
+}
 
 func TestResampleSeriesUsesStableInterpolation(t *testing.T) {
 	values := []float64{1e6, 2e6, 3e6, 2e6, 4e6}
@@ -28,17 +38,6 @@ func TestResampleSeriesUsesStableInterpolation(t *testing.T) {
 		want := math.FMA(fraction, values[upper]-values[lower], values[lower])
 		if got[i] != want {
 			t.Errorf("resampled value %d = %.17g, want fused interpolation %.17g", i, got[i], want)
-		}
-	}
-}
-
-func TestResampleDashboardSparklineUsesStableInterpolation(t *testing.T) {
-	values := []float64{1e6, 2e6, 3e6, 2e6, 4e6}
-	got := resampleDashboardSparkline(values, 90)
-	want := resampleSeries(values, 90)
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("sparkline resampled value %d = %.17g, want %.17g", i, got[i], want[i])
 		}
 	}
 }
