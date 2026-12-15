@@ -307,8 +307,10 @@ or log bodies. Remove secrets and pasted telemetry in the editor before
 sharing. Scroll to review the whole
 prompt before copying or opening. Claude Code's
 [`claude-cli://` handler](https://code.claude.com/docs/en/deep-links) must be
-registered on a desktop that can open external links; Claude Code prefills the
-prompt without submitting it. From a remote terminal, copy the prompt and
+registered on a desktop that can open external links. Claude Code prefills the
+prompt without submitting it. When known, dtui passes the local absolute
+directory it was launched from as the working directory, not as prompt text.
+From a remote terminal, copy the prompt and
 paste it into Codex, Gemini CLI, or another agent on your own desktop.
 Outside the preview, `o` still opens the Dynatrace UI. The handoff does not start a query or configure an agent;
 use a read-only dtctl context for follow-up queries.

@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -260,7 +261,11 @@ func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 		p.copyPrompt(p.prompt)
 		return status("copied investigation prompt")
 	case "o", "O":
-		u := "claude-cli://open?" + url.Values{"q": {p.prompt}}.Encode()
+		params := url.Values{"q": {p.prompt}}
+		if dir := p.app.opts.LaunchDir; filepath.IsAbs(dir) {
+			params.Set("cwd", dir)
+		}
+		u := "claude-cli://open?" + params.Encode()
 		if err := p.app.launchURL(u); err != nil {
 			return statusErr("could not request Claude Code; press y to copy")
 		}

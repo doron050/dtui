@@ -34,6 +34,8 @@ type Options struct {
 	// view, argument and launch flags, built like a deep link. Context is
 	// ignored here: the caller already chose the context.
 	Launch NavigateMsg
+	// LaunchDir is the native process's initial working directory, if known.
+	LaunchDir string
 	// Listen, when set, starts serving remote requests (dtui --listen)
 	// before the program runs; stop is called on exit. The transport lives
 	// in the main package so this package opens no listener.

@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,45 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 	press(a, key("O"))
 	if len(opened) != 2 || opened[1] != opened[0] || a.overlay != nil {
 		t.Fatal("uppercase O did not dispatch the same Claude URL from the preview")
+	}
+}
+
+func TestInvestigationClaudeLaunchDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name, dir string
+		wantCWD   bool
+	}{
+		{"absolute", filepath.Join(t.TempDir(), "checkout café + #"), true},
+		{"relative", filepath.Join("project", "checkout"), false},
+		{"unavailable", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := testApp(t, "traces")
+			a.opts.LaunchDir = tt.dir
+			seedRows(t, a, []map[string]any{{"trace.id": "test-trace"}})
+			var opened string
+			a.opts.OpenURL = func(u string) error {
+				opened = u
+				return nil
+			}
+			prompt := assertInvestigation(t, a, "test-trace")
+			press(a, key("o"))
+			u, err := url.Parse(opened)
+			if err != nil || u.Scheme != "claude-cli" || u.Host != "open" {
+				t.Fatalf("expected a Claude Code launch, got %q (%v)", opened, err)
+			}
+			params := u.Query()
+			if !tt.wantCWD {
+				if params.Has("cwd") {
+					t.Fatal("unexpected cwd for missing or relative launch directory")
+				}
+			} else if got := params.Get("cwd"); got != tt.dir {
+				t.Fatalf("cwd = %q, want %q", got, tt.dir)
+			}
+			if params.Get("q") != prompt || (tt.dir != "" && strings.Contains(prompt, tt.dir)) {
+				t.Fatal("the working directory should not change the prompt")
+			}
+		})
 	}
 }
 
