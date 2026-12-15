@@ -112,6 +112,14 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 		arr = firstNumericArray(rec)
 	}
 	if maxLines >= 3 && showSparkline {
+		finite := arr[:0]
+		for _, value := range arr {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				continue
+			}
+			finite = append(finite, value)
+		}
+		arr = finite
 		if len(arr) > 1 {
 			sparkW := width - 2
 			if sparkW > 36 {

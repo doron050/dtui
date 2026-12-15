@@ -24,17 +24,17 @@ func TestDashboardColoredSparklineBoundaryLevels(t *testing.T) {
 
 func TestDashboardSparklineWithNullGapRenders(t *testing.T) {
 	st := dashboardGalleryTileState(t, "single-sparkline")
-	values := resampleSeries(dashFloatSeries(st.records[0]["value"]), 36)
-	hasGap := false
-	for _, value := range values {
-		hasGap = hasGap || math.IsNaN(value)
-	}
-	if !hasGap {
-		t.Fatal("resampling erased the null gap")
-	}
+	st.records[0]["value"] = []any{"1", "8", nil, nil, nil, "8", "9"}
 	lines := renderSingleValueTile(st, 40, 8)
-	if len(lines) < 3 || ansi.StringWidth(lines[2]) != 37 {
+	if len(lines) < 3 {
+		t.Fatalf("single-value tile returned too few lines: %q", ansi.Strip(strings.Join(lines, "\n")))
+	}
+	sparkline := []rune(strings.TrimSpace(ansi.Strip(lines[2])))
+	if len(sparkline) != 36 {
 		t.Fatalf("single-value tile did not render a full sparkline: %q", ansi.Strip(strings.Join(lines, "\n")))
+	}
+	if gap := string(sparkline[6:30]); strings.Contains(gap, "▁") {
+		t.Fatalf("null gap rendered as a minimum value between the two 8s: %q", string(sparkline))
 	}
 }
 
