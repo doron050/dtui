@@ -266,7 +266,7 @@ func applyDefaultSelection(vs *dashVarState) {
 			}
 			if len(selected) > 0 {
 				vs.selected = selected
-				vs.allSel = len(vs.options) > 0 && len(selected) == len(vs.options)
+				vs.allSel = false
 				return
 			}
 		}
@@ -276,7 +276,7 @@ func applyDefaultSelection(vs *dashVarState) {
 			return
 		}
 		vs.selected = append([]string(nil), def.DefaultValue...)
-		vs.allSel = len(vs.options) > 0 && len(vs.selected) == len(vs.options)
+		vs.allSel = false
 		return
 	}
 	// Single-select.

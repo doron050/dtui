@@ -677,6 +677,32 @@ func TestDashboardApplyDefaultSelectionRetainsAllOnRefresh(t *testing.T) {
 	}
 }
 
+func TestDashboardApplyDefaultSelectionDoesNotPromotePartialSelection(t *testing.T) {
+	multipleEnabled := true
+	vs := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "Segments", Type: "query", Multiple: &multipleEnabled},
+		options:  []string{"api", "worker"},
+		selected: []string{"api"},
+	}
+	for _, step := range []struct {
+		name    string
+		options []string
+	}{
+		{name: "initial scope", options: []string{"api", "worker"}},
+		{name: "narrowed scope", options: []string{"api"}},
+		{name: "widened scope", options: []string{"api", "worker"}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			vs.options = step.options
+			applyDefaultSelection(vs)
+			if !reflect.DeepEqual(vs.selected, []string{"api"}) || vs.allSel {
+				t.Errorf("selection = %v, allSel=%t; want [api], false",
+					vs.selected, vs.allSel)
+			}
+		})
+	}
+}
+
 func TestDashboardApplyDefaultSelectionKeepsUnavailableDeclaredDefaults(t *testing.T) {
 	multipleEnabled := true
 	single := &dashVarState{

@@ -72,6 +72,12 @@ documents. Their enforced budget is:
 - Refresh and auto-refresh re-query only loaded, in-range tiles and unresolved
   variables.
 
+Changing the timeframe definition or global/dashboard segments re-resolves
+already-resolved query variables and their dependents; selections are retained
+when their values remain in the refreshed options, and All remains selected
+only when explicitly chosen in the picker or supplied by a wildcard/empty
+default. A plain refresh with unchanged scope does not rerun resolved variables.
+
 ### Document schema versions
 
 The viewer supports dashboard document schema versions **19–21**, observed on
