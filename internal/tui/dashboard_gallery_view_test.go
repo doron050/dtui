@@ -1,0 +1,241 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/Dynatrace/dtctl/pkg/exec"
+	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
+	"github.com/dynatrace-oss/dtui/internal/tui/theme"
+)
+
+func TestDashboardSingleValueColorRulesAndViewNavigation(t *testing.T) {
+	coloring := &catalog.DashboardColoring{ColorRules: []catalog.DashboardColorRule{
+		{Field: "errors", Comparator: "≥", Value: 0, Color: "#00ff00"},
+		{Field: "errors", Comparator: "≥", Value: 50, Color: "#ff0000"},
+	}}
+	class, ok := evalDashboardColoring(coloring, "errors", "104")
+	if !ok || class != dashboardColorClass("#ff0000") {
+		t.Fatalf("last matching color rule = %q, want %q", class, dashboardColorClass("#ff0000"))
+	}
+	if first := dashboardColorClass("#00ff00"); first == class {
+		t.Fatalf("test colors map to the same theme class %q", class)
+	}
+	cfg := &catalog.DashboardSingleValueCfg{RecordField: "errors", ColorThresholdTarget: "background"}
+	expectedStyle := theme.Badge.Foreground(theme.Ink).Background(theme.Red).Render("104")
+	st := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Type:          "data",
+			Visualization: "singleValue",
+			VisualizationSettings: catalog.DashboardVizSettings{
+				DataMapping: &catalog.DashboardDataMapping{Value: "errors"},
+				SingleValue: cfg,
+				Coloring:    coloring,
+			},
+		}},
+		records:   []map[string]any{{"errors": "104"}},
+		hasLoaded: true,
+	}
+	rendered := strings.Join(renderTileBody(st, 40, 6, true), "\n")
+	if !strings.Contains(rendered, expectedStyle) {
+		t.Errorf("single value did not apply the expected colored background block: %q", rendered)
+	}
+	thresholdTile := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Type:          "data",
+			Visualization: "singleValue",
+			VisualizationSettings: catalog.DashboardVizSettings{
+				SingleValue: &catalog.DashboardSingleValueCfg{
+					RecordField: "errors", ColorThresholdTarget: "background",
+				},
+				Thresholds: []catalog.DashboardThreshold{{
+					Field: "errors",
+					Rules: []catalog.DashboardThresholdRule{{
+						Comparator: ">=", Value: 50, Color: map[string]string{"Default": "red"},
+					}},
+				}},
+			},
+		}},
+		records:   []map[string]any{{"errors": "104"}},
+		hasLoaded: true,
+	}
+	thresholdClass, thresholdMatched := evalFieldThreshold(
+		"errors",
+		thresholdTile.records[0]["errors"],
+		thresholdTile.entry.Tile.VisualizationSettings.Thresholds,
+	)
+	if !thresholdMatched || thresholdClass != "err" {
+		t.Fatalf("single-value threshold result = %q, matched %t; want err", thresholdClass, thresholdMatched)
+	}
+	thresholdExpected := theme.Badge.Foreground(theme.Ink).Background(theme.Red).Render("104")
+	thresholdRendered := strings.Join(renderTileBody(thresholdTile, 40, 6, true), "\n")
+	if !strings.Contains(thresholdRendered, thresholdExpected) {
+		t.Errorf("single value did not apply threshold styling %q: %q", thresholdExpected, thresholdRendered)
+	}
+
+	trend := dashboardGalleryTileState(t, "single-trend")
+	trendText := ansi.Strip(strings.Join(renderTileBody(trend, 60, 8, true), "\n"))
+	if !strings.Contains(trendText, "▲") || !strings.Contains(trendText, "%") {
+		t.Errorf("single-value trend arrow missing for numeric-array field:\n%s", trendText)
+	}
+
+	v := dashboardGalleryView(t)
+	markdownIndex := mustTileIndex(t, v.doc, "1")
+	gridCard := ansi.Strip(v.renderTileCard(markdownIndex, 80, false))
+	v.focus, v.zoomed = markdownIndex, true
+	zoom := ansi.Strip(v.renderZoomedTile(80, 20))
+	if !strings.Contains(gridCard, "Markdown") || !strings.Contains(zoom, "Markdown") {
+		t.Errorf("Markdown fallback title differs between grid and zoom:\ngrid=%s\nzoom=%s", gridCard, zoom)
+	}
+	hintCount := 0
+	for _, hint := range v.Hints() {
+		if hint.Key == "r" {
+			hintCount++
+		}
+	}
+	if hintCount > 0 {
+		t.Errorf("dashboard contributes duplicate refresh hint: %+v", v.Hints())
+	}
+
+	segmentApp := dashboardGalleryApp(t)
+	raw, err := os.ReadFile("testdata/dashboard-gallery.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	settings, ok := doc["settings"].(map[string]any)
+	if !ok {
+		t.Fatal("gallery settings missing")
+	}
+	settings["defaultSegments"] = map[string]any{"enabled": false, "value": []any{}}
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentApp.ds.sources["dashboard-doc"] = func(_ context.Context, _ catalog.Scope, id string) ([]map[string]any, error) {
+		return []map[string]any{{"id": id, "name": "Synthetic gallery", "content": string(raw)}}, nil
+	}
+	segmentApp.ds.segments = []exec.FilterSegmentRef{{ID: "synthetic-global"}}
+	segmentView := openGalleryInApp(t, segmentApp)
+	globalSegmentTile := mustTileIndex(t, segmentView.doc, "2")
+	card := ansi.Strip(segmentView.renderTileCard(globalSegmentTile, 80, false))
+	if strings.Contains(card, tileVizBadge(segmentView.tiles[globalSegmentTile].entry.Tile)+" S") {
+		t.Errorf("global-only segments should not add a tile S badge: %s", card)
+	}
+	tileSegment := mustTileIndex(t, segmentView.doc, "43")
+	card = ansi.Strip(segmentView.renderTileCard(tileSegment, 80, false))
+	if !strings.Contains(card, tileVizBadge(segmentView.tiles[tileSegment].entry.Tile)+" S") {
+		t.Errorf("tile-selected segments should add the tile S badge: %s", card)
+	}
+	segmentApp.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
+	footer := ansi.Strip(segmentApp.renderFooter())
+	if count := strings.Count(footer, "r refresh"); count != 1 {
+		t.Errorf("footer refresh hint count = %d, want one: %s", count, footer)
+	}
+
+	v.zoomed = false
+	v.focus = 0
+	before := ansi.Strip(v.View(160, 50))
+	beforeFocus := v.focus
+	v.handleKey(tea.KeyMsg{Type: tea.KeyCtrlD})
+	after := ansi.Strip(v.View(160, 50))
+	if v.focus == beforeFocus || before == after {
+		t.Errorf("ctrl+d did not move the grid page: focus %d → %d", beforeFocus, v.focus)
+	}
+	pagedFocus := v.focus
+	v.handleKey(tea.KeyMsg{Type: tea.KeyCtrlU})
+	_ = v.View(160, 50)
+	if v.focus == pagedFocus {
+		t.Errorf("ctrl+u did not move the grid page back from tile %d", pagedFocus)
+	}
+	beforeFocus = v.focus
+	v.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("pgdn")})
+	if v.focus == beforeFocus {
+		t.Errorf("pgdn did not move the grid page from tile %d", beforeFocus)
+	}
+	pagedFocus = v.focus
+	v.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("pgup")})
+	if v.focus == pagedFocus {
+		t.Errorf("pgup did not move the grid page back from tile %d", pagedFocus)
+	}
+}
+
+func TestDashboardTileMetadataAndClipping(t *testing.T) {
+	v := dashboardGalleryView(t)
+	timeCard := ansi.Strip(v.renderTileCard(mustTileIndex(t, v.doc, "42"), 80, false))
+	if !strings.Contains(timeCard, "⏱-2h") {
+		t.Errorf("tile timeframe badge missing: %s", timeCard)
+	}
+	segmentCard := ansi.Strip(v.renderTileCard(mustTileIndex(t, v.doc, "43"), 80, false))
+	if !strings.Contains(segmentCard, " S") {
+		t.Errorf("tile segment badge missing: %s", segmentCard)
+	}
+	v.focus = mustTileIndex(t, v.doc, "1")
+	v.zoomed = true
+	zoom := ansi.Strip(v.View(100, 30))
+	if !strings.Contains(zoom, "Synthetic markdown sample") {
+		t.Errorf("zoomed tile description missing: %s", zoom)
+	}
+
+	long := strings.Repeat("wide-synthetic-value-", 12)
+	st := &tileRenderState{
+		entry:     catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Type: "data", Visualization: "raw"}},
+		records:   []map[string]any{{"value": long}},
+		hasLoaded: true,
+	}
+	for _, line := range renderTileBody(st, 18, 6, true) {
+		if width := ansi.StringWidth(ansi.Strip(line)); width > 18 {
+			t.Errorf("rendered line width = %d, want <=18: %q", width, line)
+		}
+	}
+}
+
+func TestDashboardTileTimeframeGridBadgeIsCompact(t *testing.T) {
+	now := catalog.Now()
+	relativeSpec := &catalog.DashboardTileTimeframe{From: "-1d@d", To: "@d", Enabled: true}
+	relative, ok := catalog.ParseDashboardTimeframe(relativeSpec.From, relativeSpec.To, now)
+	if !ok {
+		t.Fatal("failed to parse synthetic snapped timeframe")
+	}
+	if got := dashboardCompactTimeframeBadge(relativeSpec, relative); got != "-1d@d" {
+		t.Errorf("relative grid timeframe badge = %q, want raw expression", got)
+	}
+
+	absoluteSpec := &catalog.DashboardTileTimeframe{
+		From:    "2026-12-13T00:00:00Z",
+		To:      "2026-12-14T00:00:00Z",
+		Enabled: true,
+	}
+	absolute, ok := catalog.ParseDashboardTimeframe(absoluteSpec.From, absoluteSpec.To, now)
+	if !ok {
+		t.Fatal("failed to parse synthetic absolute timeframe")
+	}
+	if got := dashboardCompactTimeframeBadge(absoluteSpec, absolute); got != "24h" {
+		t.Errorf("absolute grid timeframe badge = %q, want 24h", got)
+	}
+
+	v := dashboardGalleryView(t)
+	index := mustTileIndex(t, v.doc, "42")
+	st := v.tiles[index]
+	st.entry.Tile.Timeframe = absoluteSpec
+	st.timeframeLabel = absolute.Label
+	st.timeframeBadge = dashboardCompactTimeframeBadge(absoluteSpec, absolute)
+	grid := ansi.Strip(v.renderTileCard(index, 80, false))
+	if !strings.Contains(grid, "⏱24h") || strings.Contains(grid, absolute.Label) {
+		t.Errorf("grid card did not use a compact timeframe badge:\n%s", grid)
+	}
+	v.focus = index
+	zoom := ansi.Strip(v.renderZoomedTile(100, 20))
+	if !strings.Contains(zoom, absolute.Label) {
+		t.Errorf("zoom header lost the full timeframe label %q:\n%s", absolute.Label, zoom)
+	}
+}

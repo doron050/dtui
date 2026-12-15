@@ -553,3 +553,121 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 		catalog.FormatDashboardNumber(maxValue, findUnitOverride(vs.UnitsOverrides, valueField)))))
 	return clampLines(out, maxLines)
 }
+
+// --- categoricalBarChart / pieChart / donutChart -----------------------------
+
+func renderCategoricalTile(st *tileRenderState, width, maxLines int, zoomed, showPct bool) []string {
+	vs := st.entry.Tile.VisualizationSettings
+	catCol, valCol := pickCategoryValueCols(st.records)
+	if valCol == "" {
+		return renderTableTile(st, width, maxLines, zoomed)
+	}
+	uo := findUnitOverride(vs.UnitsOverrides, valCol)
+
+	type item struct {
+		label string
+		val   float64
+	}
+	var items []item
+	var maxV, total float64
+	for _, rec := range st.records {
+		v, ok := dashToFloat(rec[valCol])
+		if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		lbl := "—"
+		if catCol != "" {
+			if s := catalog.SafeText(catalog.FormatValue(rec[catCol])); s != "" {
+				lbl = s
+			}
+		}
+		items = append(items, item{label: lbl, val: v})
+		if v > maxV {
+			maxV = v
+		}
+		if v > 0 {
+			total += v
+		}
+	}
+	if len(items) == 0 {
+		return []string{theme.Dim.Render("∅ no numeric values")}
+	}
+	if maxV <= 0 {
+		maxV = 1
+	}
+
+	limit := maxLines
+	if !zoomed && limit > 8 {
+		limit = 8
+	}
+	omitted := 0
+	if len(items) > limit {
+		if limit > 1 {
+			omitted = len(items) - (limit - 1)
+			items = items[:limit-1]
+		} else {
+			omitted = len(items) - limit
+			items = items[:limit]
+		}
+	}
+
+	labelW := width / 3
+	if labelW < 10 {
+		labelW = 10
+	}
+	if labelW > 24 {
+		labelW = 24
+	}
+	valW := 10
+	if showPct {
+		valW = 16
+	}
+	barW := width - labelW - valW - 4
+	if barW < 6 {
+		barW = 6
+	}
+	if barW > 36 {
+		barW = 36
+	}
+
+	var out []string
+	for _, it := range items {
+		lbl := ansi.Truncate(it.label, labelW, "…")
+		lblPad := lbl + strings.Repeat(" ", max(0, labelW-ansi.StringWidth(lbl)))
+		bar := renderDashboardGradientBar(it.val, maxV, barW)
+		numStr := catalog.FormatDashboardNumber(it.val, uo)
+		if showPct && total > 0 {
+			numStr = fmt.Sprintf("%s (%.0f%%)", numStr, (it.val/total)*100)
+		}
+		if cls, ok := evalFieldThreshold(catCol, it.label, vs.Thresholds); ok {
+			lblPad = dashboardClass(cls, lblPad)
+		}
+		out = append(out, fmt.Sprintf(" %s %s %s", lblPad, bar, theme.Number.Render(padRight(ansi.Truncate(numStr, valW, "…"), valW))))
+	}
+	if omitted > 0 {
+		out = append(out, theme.Dim.Render(fmt.Sprintf(" … +%d more categories", omitted)))
+	}
+	return out
+}
+
+func pickCategoryValueCols(records []map[string]any) (catCol, valCol string) {
+	if len(records) == 0 {
+		return "", ""
+	}
+	rec := records[0]
+	for _, k := range sortedKeys(rec) {
+		if k == "timeframe" || k == "interval" {
+			continue
+		}
+		if _, isNum := dashToFloat(rec[k]); isNum {
+			if valCol == "" {
+				valCol = k
+			}
+		} else if _, isArr := rec[k].([]any); !isArr {
+			if _, isMap := rec[k].(map[string]any); !isMap && catCol == "" {
+				catCol = k
+			}
+		}
+	}
+	return catCol, valCol
+}

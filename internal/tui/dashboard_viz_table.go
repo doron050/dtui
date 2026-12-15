@@ -1,0 +1,337 @@
+package tui
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/Dynatrace/dtctl/pkg/output"
+	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
+	"github.com/dynatrace-oss/dtui/internal/tui/theme"
+)
+
+// mdLinkRe strips Markdown links `[label](url)` -> `label` in table cells.
+var mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+
+func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
+	raw := strings.TrimSpace(st.entry.Tile.Content)
+	if raw == "" {
+		return []string{theme.Dim.Render("(empty markdown)")}
+	}
+	if st.mdCache == "" || st.mdWidth != width {
+		style := "light"
+		if lipgloss.HasDarkBackground() {
+			style = "dark"
+		}
+		r, err := glamour.NewTermRenderer(
+			glamour.WithStandardStyle(style),
+			glamour.WithWordWrap(width),
+		)
+		if err != nil {
+			st.mdCache = wrap(catalog.SafeText(raw), width)
+		} else if rendered, err := r.Render(raw); err == nil {
+			st.mdCache = strings.TrimSpace(rendered)
+		} else {
+			st.mdCache = wrap(catalog.SafeText(raw), width)
+		}
+		st.mdWidth = width
+	}
+	lines := strings.Split(st.mdCache, "\n")
+	if zoomed {
+		return lines
+	}
+	return clampLinesWithMore(lines, maxLines)
+}
+
+// --- table / raw / recordList ------------------------------------------------
+
+func renderTableTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
+	vs := st.entry.Tile.VisualizationSettings
+	records := sortTableRecords(st.records, vs.Table)
+	cols := tableColumnsForTile(records, vs)
+	if len(cols) == 0 {
+		return []string{theme.Dim.Render("∅ empty record")}
+	}
+	mdCols := markdownColumns(vs)
+
+	// Cap visible columns in compact card view so each column stays readable.
+	maxCols := len(cols)
+	if !zoomed {
+		capCols := max(1, width/14)
+		if maxCols > capCols {
+			maxCols = capCols
+		}
+	}
+	cols = cols[:maxCols]
+	for len(cols) > 1 && width < 2+len(cols)*6+(len(cols)-1)*2 {
+		cols = cols[:len(cols)-1]
+	}
+
+	// Compute column widths proportional to content, fitting into width.
+	colW := make([]int, len(cols))
+	for i, c := range cols {
+		colW[i] = ansi.StringWidth(c)
+	}
+	sampleRows := min(len(records), 20)
+	for r := range sampleRows {
+		for i, c := range cols {
+			cell := formatTableCell(records[r][c], c, vs, mdCols[c])
+			if w := ansi.StringWidth(cell); w > colW[i] {
+				colW[i] = w
+			}
+		}
+	}
+	sepW := (len(cols) - 1) * 2
+	avail := width - 2 - sepW
+	if avail < len(cols)*4 {
+		avail = len(cols) * 4
+	}
+
+	// Header line.
+	for i, c := range cols {
+		if vs.Table != nil && vs.Table.ColumnWidths[c] > 0 {
+			colW[i] = vs.Table.ColumnWidths[c]
+		}
+	}
+	if zoomed {
+		fitTableZoomColumnWidths(colW, avail)
+	} else {
+		fitColumnWidths(colW, avail)
+	}
+	hdrParts := make([]string, len(cols))
+	for i, c := range cols {
+		h := ansi.Truncate(strings.ToUpper(catalog.SafeText(c)), colW[i], "…")
+		hdrParts[i] = theme.TableHeader.Render(padRight(h, colW[i]))
+	}
+	out := []string{" " + strings.Join(hdrParts, "  ")}
+
+	rowCap := maxLines - 1
+	if zoomed {
+		rowCap = len(records)
+	}
+	omitted := 0
+	rows := records
+	if len(rows) > rowCap {
+		if rowCap > 1 {
+			omitted = len(rows) - (rowCap - 1)
+			rows = rows[:rowCap-1]
+		} else {
+			omitted = len(rows) - rowCap
+			rows = rows[:rowCap]
+		}
+	}
+
+	for _, rec := range rows {
+		parts := make([]string, len(cols))
+		for i, c := range cols {
+			rawVal := rec[c]
+			cell := formatTableCell(rawVal, c, vs, mdCols[c])
+			trunc := padRight(ansi.Truncate(cell, colW[i], "…"), colW[i])
+			if cls, ok := evalFieldThreshold(c, rawVal, vs.Thresholds); ok {
+				trunc = dashboardClass(cls, trunc)
+			} else if cls, ok := evalDashboardColoring(vs.Coloring, c, rawVal); ok {
+				trunc = dashboardClass(cls, trunc)
+			} else if cls := catalog.SeverityFieldClass(c, cell); cls != "" {
+				trunc = dashboardClass(cls, trunc)
+			}
+			parts[i] = trunc
+		}
+		out = append(out, " "+strings.Join(parts, "  "))
+	}
+	if omitted > 0 {
+		out = append(out, theme.Dim.Render(fmt.Sprintf(" … +%d more rows (enter to zoom)", omitted)))
+	}
+	return out
+}
+
+func tableColumnsForTile(records []map[string]any, vs catalog.DashboardVizSettings) []string {
+	hidden := map[string]bool{}
+	if vs.Table != nil {
+		for _, h := range vs.Table.HiddenColumns {
+			if len(h) > 0 {
+				hidden[strings.Join(h, ".")] = true
+			}
+		}
+	}
+	present := map[string]bool{}
+	for _, rec := range records {
+		for k := range rec {
+			if !hidden[k] {
+				present[k] = true
+			}
+		}
+	}
+
+	var cols []string
+	seen := map[string]bool{}
+	if vs.Table != nil && len(vs.Table.ColumnOrder) > 0 {
+		for _, c := range catalog.ParseTableColumnOrder(vs.Table.ColumnOrder) {
+			if present[c] && !seen[c] {
+				cols = append(cols, c)
+				seen[c] = true
+			}
+		}
+	}
+	var rest []string
+	for k := range present {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool {
+		iNumeric := dashboardTableNumericField(records, rest[i])
+		jNumeric := dashboardTableNumericField(records, rest[j])
+		if iNumeric != jNumeric {
+			return !iNumeric
+		}
+		return rest[i] < rest[j]
+	})
+	return append(cols, rest...)
+}
+
+func dashboardTableNumericField(records []map[string]any, field string) bool {
+	for _, record := range records {
+		if _, ok := dashToFloat(record[field]); ok {
+			return true
+		}
+		if values := dashFloatSeries(record[field]); len(values) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func markdownColumns(vs catalog.DashboardVizSettings) map[string]bool {
+	out := map[string]bool{}
+	if vs.Table == nil {
+		return out
+	}
+	for _, ov := range vs.Table.ColumnTypeOverrides {
+		if strings.EqualFold(ov.Value, "markdown") {
+			for _, f := range ov.Fields {
+				out[f] = true
+			}
+		}
+	}
+	return out
+}
+
+func formatTableCell(val any, col string, vs catalog.DashboardVizSettings, isMD bool) string {
+	if val == nil {
+		return "—"
+	}
+	if dashboardDurationField(col) {
+		if _, ok := dashToFloat(val); ok {
+			return catalog.FormatNs(val)
+		}
+	}
+	if vs.Table != nil && vs.Table.EnableSparklines {
+		if values := dashFloatSeries(val); len(values) > 1 {
+			return output.RenderColoredSparkline(values, min(12, max(4, len(values))))
+		}
+	}
+	if uo := findUnitOverride(vs.UnitsOverrides, col); uo != nil {
+		if f, ok := dashToFloat(val); ok {
+			return catalog.FormatDashboardNumber(f, uo)
+		}
+	}
+	if s, ok := val.(string); ok {
+		if isTimestamp(s) {
+			return catalog.FormatTime(s)
+		}
+		if isMD {
+			s = mdLinkRe.ReplaceAllString(s, "$1")
+		}
+		return catalog.SafeText(strings.ReplaceAll(s, "\n", " "))
+	}
+	return catalog.SafeText(catalog.FormatValue(val))
+}
+
+func dashboardDurationField(field string) bool {
+	field = strings.ToLower(strings.TrimSpace(field))
+	return field == "duration" || strings.HasSuffix(field, ".duration") ||
+		strings.HasSuffix(field, "_duration")
+}
+
+func dashboardRecordValue(field string, value any) string {
+	if dashboardDurationField(field) {
+		if _, ok := dashToFloat(value); ok {
+			return catalog.SafeText(catalog.FormatNs(value))
+		}
+	}
+	return catalog.SafeText(catalog.FormatValue(value))
+}
+
+func sortTableRecords(records []map[string]any, cfg *catalog.DashboardTableCfg) []map[string]any {
+	out := append([]map[string]any(nil), records...)
+	if cfg == nil || cfg.SortBy.Field == "" {
+		return out
+	}
+	field := cfg.SortBy.Field
+	desc := strings.EqualFold(cfg.SortBy.Direction, "desc") || strings.EqualFold(cfg.SortBy.Direction, "descending")
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i][field], out[j][field]
+		if av, ok := dashToFloat(a); ok {
+			if bv, ok := dashToFloat(b); ok {
+				if desc {
+					return av > bv
+				}
+				return av < bv
+			}
+		}
+		as, bs := strings.ToLower(catalog.FormatValue(a)), strings.ToLower(catalog.FormatValue(b))
+		if desc {
+			return as > bs
+		}
+		return as < bs
+	})
+	return out
+}
+
+func fitColumnWidths(colW []int, avail int) {
+	sum := 0
+	for i, w := range colW {
+		if w < 4 {
+			colW[i] = 4
+		}
+		if w > 40 {
+			colW[i] = 40
+		}
+		sum += colW[i]
+	}
+	for sum > avail {
+		maxIdx := 0
+		for i := 1; i < len(colW); i++ {
+			if colW[i] > colW[maxIdx] {
+				maxIdx = i
+			}
+		}
+		if colW[maxIdx] <= 4 {
+			break
+		}
+		colW[maxIdx]--
+		sum--
+	}
+}
+
+func fitTableZoomColumnWidths(colW []int, avail int) {
+	if len(colW) == 0 {
+		return
+	}
+	if len(colW) == 1 {
+		colW[0] = max(4, avail)
+		return
+	}
+	last := len(colW) - 1
+	fitColumnWidths(colW[:last], avail-4)
+	used := 0
+	for _, width := range colW[:last] {
+		used += width
+	}
+	colW[last] = max(4, avail-used)
+}
