@@ -580,6 +580,7 @@ func TestDashboardRefreshUsesSegmentAwareVariableFingerprints(t *testing.T) {
 }
 
 func TestDashboardVariableEditRequeriesTransitiveDependents(t *testing.T) {
+	pinSnapshotClock(t)
 	var queries []string
 	v := newDashboardView(&dataSource{
 		runFn: func(dql string) ([]map[string]any, error) {
