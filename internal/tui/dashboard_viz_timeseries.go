@@ -591,7 +591,7 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	bottomLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(minValue, series[unitSeries].unit), yAxisW, "…"))
 	var out []string
 	for row := range chartH {
-		yValue := maxValue - float64(row)/float64(max(1, chartH-1))*(maxValue-minValue)
+		yValue := math.FMA(-float64(row)/float64(max(1, chartH-1)), maxValue-minValue, maxValue)
 		var line strings.Builder
 		line.WriteByte(' ')
 		axisLabel, tick := strings.Repeat(" ", yAxisW), "│"
@@ -756,7 +756,7 @@ func resampleSeries(vals []float64, target int) []float64 {
 			continue
 		}
 		fraction := position - float64(lower)
-		out[i] = vals[lower] + (vals[upper]-vals[lower])*fraction
+		out[i] = math.FMA(fraction, vals[upper]-vals[lower], vals[lower])
 	}
 	return out
 }

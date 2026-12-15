@@ -12,6 +12,37 @@ import (
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
 
+func TestResampleSeriesUsesStableInterpolation(t *testing.T) {
+	values := []float64{1e6, 2e6, 3e6, 2e6, 4e6}
+	const target = 90
+	got := resampleSeries(values, target)
+	step := float64(len(values)-1) / float64(target-1)
+	for i := range target {
+		position := math.Min(float64(i)*step, float64(len(values)-1))
+		lower := int(math.Floor(position))
+		upper := min(int(math.Ceil(position)), len(values)-1)
+		if lower == upper {
+			continue
+		}
+		fraction := position - float64(lower)
+		want := math.FMA(fraction, values[upper]-values[lower], values[lower])
+		if got[i] != want {
+			t.Errorf("resampled value %d = %.17g, want fused interpolation %.17g", i, got[i], want)
+		}
+	}
+}
+
+func TestResampleDashboardSparklineUsesStableInterpolation(t *testing.T) {
+	values := []float64{1e6, 2e6, 3e6, 2e6, 4e6}
+	got := resampleDashboardSparkline(values, 90)
+	want := resampleSeries(values, 90)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("sparkline resampled value %d = %.17g, want %.17g", i, got[i], want[i])
+		}
+	}
+}
+
 func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 	pinSnapshotClock(t)
 	for _, viz := range []string{
