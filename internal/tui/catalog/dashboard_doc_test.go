@@ -62,6 +62,19 @@ func TestParseDashboardDocAndLayoutRows(t *testing.T) {
 	}
 }
 
+func TestDashboardDocumentVersionSupportIsExplicitAndBestEffort(t *testing.T) {
+	if !DashboardDocVersionSupported(21) {
+		t.Fatal("dashboard document version 21 should be supported")
+	}
+	if DashboardDocVersionSupported(22) {
+		t.Fatal("dashboard document version 22 should be best-effort")
+	}
+	doc, err := ParseDashboardDoc([]byte(`{"version":22,"tiles":{},"layouts":{}}`))
+	if err != nil || doc.Version != 22 {
+		t.Fatalf("unsupported version should parse best-effort: doc=%+v err=%v", doc, err)
+	}
+}
+
 func TestDashboardWildcardRequiresExactToken(t *testing.T) {
 	if !(DashboardValue{DashboardWildcardToken}).IsWildcard() {
 		t.Fatal("Dynatrace wildcard token should be recognized")
@@ -82,6 +95,24 @@ func TestSortVariablesByDeps(t *testing.T) {
 	// Frontend must come before Page.
 	if slices.Index(keys, "Frontend") > slices.Index(keys, "Page") {
 		t.Errorf("expected Frontend before Page, got %v", keys)
+	}
+}
+
+func TestCyclicVariables(t *testing.T) {
+	vars := []DashboardVariable{
+		{Key: "First", Type: "query", Input: `fetch spans | filter name == $Second`},
+		{Key: "Second", Type: "query", Input: `fetch spans | filter name == $First`},
+		{Key: "Downstream", Type: "query", Input: `fetch spans | filter name == $First`},
+		{Key: "Self", Type: "query", Input: `fetch spans | filter name == $Self`},
+	}
+	cyclic := CyclicVariables(vars)
+	for _, key := range []string{"First", "Second", "Self"} {
+		if !cyclic[key] {
+			t.Errorf("variable %q not marked cyclic: %v", key, cyclic)
+		}
+	}
+	if cyclic["Downstream"] {
+		t.Errorf("downstream variable incorrectly marked cyclic: %v", cyclic)
 	}
 }
 

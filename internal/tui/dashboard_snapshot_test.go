@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -39,26 +40,35 @@ func pressGallery(a *app, msg tea.KeyMsg) {
 	driveGalleryAppCmd(a, cmd)
 }
 
+func assertDashboardGallerySnapshots(t *testing.T, prefix string, a *app) {
+	t.Helper()
+	for _, size := range snapshotSizes {
+		_, cmd := a.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
+		driveGalleryAppCmd(a, cmd)
+		assertSnapshot(t, fmt.Sprintf("%s-%dx%d", prefix, size.w, size.h), screen(a))
+	}
+}
+
 func TestDashboardGallerySnapshots(t *testing.T) {
 	pinSnapshotClock(t)
 	a := dashboardGalleryApp(t)
 	v := openGalleryInApp(t, a)
 
-	assertSnapshots(t, "dashboard-gallery-grid-top", a)
+	assertDashboardGallerySnapshots(t, "dashboard-gallery-grid-top", a)
 	pressGallery(a, key("G"))
-	assertSnapshots(t, "dashboard-gallery-grid-end", a)
+	assertDashboardGallerySnapshots(t, "dashboard-gallery-grid-end", a)
 
 	v.focus = 1
 	pressGallery(a, key("enter"))
-	assertSnapshots(t, "dashboard-gallery-zoom", a)
+	assertDashboardGallerySnapshots(t, "dashboard-gallery-zoom", a)
 	pressGallery(a, key("esc"))
 	pressGallery(a, key("v"))
-	assertSnapshots(t, "dashboard-gallery-picker", a)
+	assertDashboardGallerySnapshots(t, "dashboard-gallery-picker", a)
 	pressGallery(a, key("esc"))
 
 	v.focus = 1
 	pressGallery(a, tea.KeyMsg{Type: tea.KeyCtrlQ})
-	assertSnapshots(t, "dashboard-gallery-dql", a)
+	assertDashboardGallerySnapshots(t, "dashboard-gallery-dql", a)
 
 	gallery := dashboardGalleryView(t)
 	for i, entry := range gallery.doc.OrderedTiles() {
@@ -91,6 +101,8 @@ func TestDashboardGalleryModelFlowAndReadOnlyBrowserHandoff(t *testing.T) {
 		return dashboardGalleryRun(dql)
 	}
 	v := openGalleryInApp(t, a)
+	pressGallery(a, key("G"))
+	pressGallery(a, key("g"))
 	pressGallery(a, key("l"))
 	if v.focus != 1 {
 		t.Fatalf("l focus = %d, want 1", v.focus)
@@ -162,6 +174,7 @@ func TestDashboardGalleryModelFlowAndReadOnlyBrowserHandoff(t *testing.T) {
 	selectVariable("Service")
 	pressGallery(a, key("j"))
 	pressGallery(a, key("enter"))
+	pressGallery(a, key("G"))
 	if got := tileQuery(); !strings.Contains(got, `service == "payments"`) {
 		t.Errorf("query variable change was not substituted:\n%s", got)
 	}
@@ -192,6 +205,7 @@ func TestDashboardGalleryModelFlowAndReadOnlyBrowserHandoff(t *testing.T) {
 		}
 	}
 
+	v.focus = 0
 	var opened []string
 	a.opts.OpenURL = func(url string) error {
 		opened = append(opened, url)
@@ -217,10 +231,20 @@ func TestDashboardCtrlQCarriesTileSegments(t *testing.T) {
 	a.ds.segments = []exec.FilterSegmentRef{{ID: "segment-synthetic-global"}}
 	v := openGalleryInApp(t, a)
 	v.focus = mustTileIndex(t, v.doc, "43")
-	segments := append([]exec.FilterSegmentRef(nil), v.tiles[v.focus].segments...)
+	tile := v.tiles[v.focus]
+	segments := append([]exec.FilterSegmentRef(nil), tile.segments...)
 	if len(segments) != 2 || segments[0].ID != "segment-synthetic-global" ||
-		segments[1].ID != "segment-synthetic-tile" {
+		segments[1].ID != "segment-synthetic-tile" || len(segments[1].Variables) != 1 ||
+		segments[1].Variables[0].Name != "environment" || len(segments[1].Variables[0].Values) != 1 ||
+		segments[1].Variables[0].Values[0] != "staging" {
 		t.Fatalf("tile segments = %+v, want global + tile override", segments)
+	}
+	wantEcho := "dtctl query " + catalog.ShellSingleQuote(tile.dql) +
+		" --default-timeframe-start " + catalog.ShellSingleQuote(tile.timeframeStart) +
+		" --default-timeframe-end " + catalog.ShellSingleQuote(tile.timeframeEnd) +
+		" -S 'segment-synthetic-global' -S 'segment-synthetic-tile?environment=staging'"
+	if got := v.Echo(); got != wantEcho {
+		t.Fatalf("dashboard copied command = %q, want %q", got, wantEcho)
 	}
 
 	pressGallery(a, tea.KeyMsg{Type: tea.KeyCtrlQ})
@@ -236,8 +260,65 @@ func TestDashboardCtrlQCarriesTileSegments(t *testing.T) {
 		t.Errorf("revealed DQL = %q, want raw tile DQL", got)
 	}
 	echo := qv.Echo()
-	if !strings.Contains(echo, "-S segment-synthetic-global") ||
-		!strings.Contains(echo, "-S segment-synthetic-tile") {
-		t.Errorf("revealed query echo omits tile segments: %q", echo)
+	if echo != wantEcho {
+		t.Errorf("revealed query echo = %q, want %q", echo, wantEcho)
+	}
+}
+
+func TestDashboardCtrlQUsesEffectiveTileTimeframe(t *testing.T) {
+	a := dashboardGalleryApp(t)
+	v := openGalleryInApp(t, a)
+	v.focus = mustTileIndex(t, v.doc, "42")
+	tile := v.tiles[v.focus]
+	if tile.timeframeStart == "" || tile.timeframeEnd == "" {
+		t.Fatalf("tile timeframe bounds were not prepared: %+v", tile)
+	}
+	wantEcho := "dtctl query " + catalog.ShellSingleQuote(tile.dql) +
+		" --default-timeframe-start " + catalog.ShellSingleQuote(tile.timeframeStart) +
+		" --default-timeframe-end " + catalog.ShellSingleQuote(tile.timeframeEnd)
+	for _, segment := range tile.segments {
+		arg := segment.ID
+		if len(segment.Variables) > 0 {
+			bindings := make([]string, 0, len(segment.Variables))
+			for _, variable := range segment.Variables {
+				bindings = append(bindings, variable.Name+"="+strings.Join(variable.Values, ","))
+			}
+			arg += "?" + strings.Join(bindings, "&")
+		}
+		wantEcho += " -S " + catalog.ShellSingleQuote(arg)
+	}
+	if got := v.Echo(); got != wantEcho {
+		t.Fatalf("dashboard copied command = %q, want %q", got, wantEcho)
+	}
+
+	pressGallery(a, tea.KeyMsg{Type: tea.KeyCtrlQ})
+	qv, ok := a.top().(*queryView)
+	if !ok {
+		t.Fatalf("ctrl+q opened %T, want queryView", a.top())
+	}
+	opts := qv.results.queryOptions
+	if opts == nil || opts.timeframeStart != tile.timeframeStart || opts.timeframeEnd != tile.timeframeEnd {
+		t.Fatalf("query view timeframe options = %+v, want %s..%s", opts, tile.timeframeStart, tile.timeframeEnd)
+	}
+	pressGallery(a, key("enter"))
+	if got := qv.Echo(); got != wantEcho {
+		t.Errorf("revealed query echo = %q, want %q", got, wantEcho)
+	}
+}
+
+func TestEchoQueryWithSegmentsPreservesDQLNewlinesAndQuotesArguments(t *testing.T) {
+	dql := "fetch spans\n| filter message == \"it's synthetic\""
+	segments := []exec.FilterSegmentRef{{
+		ID: "segment-'synthetic",
+		Variables: []exec.FilterSegmentVariable{{
+			Name:   "environment",
+			Values: []string{"staging"},
+		}},
+	}}
+	got := (&dataSource{}).echoQueryWithSegments(dql, segments)
+	want := "dtctl query " + catalog.ShellSingleQuote(dql) +
+		" -S " + catalog.ShellSingleQuote("segment-'synthetic?environment=staging")
+	if got != want || !strings.Contains(got, "\n| filter") {
+		t.Errorf("echo = %q, want multiline POSIX-quoted command %q", got, want)
 	}
 }

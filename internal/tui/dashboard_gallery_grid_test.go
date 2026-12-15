@@ -11,6 +11,7 @@ import (
 )
 
 func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
+	pinSnapshotClock(t)
 	honeycomb := dashboardGalleryTileState(t, "honeycomb")
 	honeycombLines := renderTileBody(honeycomb, 100, 16, true)
 	honeycombText := ansi.Strip(strings.Join(honeycombLines, "\n"))
@@ -57,7 +58,7 @@ func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 	}
 	positiveBuckets := 0
 	for _, record := range histogram.records {
-		if value, ok := dashToFloat(record["count"]); ok && value > 0 {
+		if value, ok := catalog.FloatValue(record["count"]); ok && value > 0 {
 			positiveBuckets++
 		}
 	}

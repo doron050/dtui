@@ -38,7 +38,7 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 		maxValue := 0.0
 		for _, rec := range st.records {
 			label := catalog.SafeText(catalog.FormatValue(rec[countryField]))
-			value, _ := dashToFloat(rec[valueField])
+			value, _ := catalog.FloatValue(rec[valueField])
 			labels = append(labels, label)
 			values = append(values, catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField)))
 			maxValue = math.Max(maxValue, value)
@@ -51,7 +51,7 @@ func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []stri
 		barW := max(1, width-labelW-valueW-3)
 		for _, rec := range st.records {
 			name := catalog.SafeText(catalog.FormatValue(rec[countryField]))
-			value, _ := dashToFloat(rec[valueField])
+			value, _ := catalog.FloatValue(rec[valueField])
 			bar := renderDashboardGradientBar(value, maxValue, barW)
 			formatted := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField))
 			out = append(out, " "+padRight(ansi.Truncate(name, labelW, "…"), labelW)+
@@ -146,7 +146,7 @@ func dashboardMapLabelField(record map[string]any, mapping catalog.DashboardData
 		if excluded[field] || record[field] == nil {
 			continue
 		}
-		if _, ok := dashToFloat(record[field]); ok {
+		if _, ok := catalog.FloatValue(record[field]); ok {
 			continue
 		}
 		if _, ok := record[field].([]any); ok {
@@ -169,7 +169,7 @@ func dashboardMapNumericField(record map[string]any, mapping catalog.DashboardDa
 		if excluded[field] {
 			continue
 		}
-		if _, ok := dashToFloat(record[field]); ok {
+		if _, ok := catalog.FloatValue(record[field]); ok {
 			return field
 		}
 	}
@@ -214,7 +214,7 @@ func dashboardCoordinatePair(record map[string]any, latitude, longitude string) 
 }
 
 func dashboardMapCoordinateValue(value any) string {
-	if number, ok := dashToFloat(value); ok {
+	if number, ok := catalog.FloatValue(value); ok {
 		return fmt.Sprintf("%.2f", number)
 	}
 	return catalog.SafeText(catalog.FormatValue(value))

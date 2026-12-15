@@ -41,7 +41,7 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	var buckets []bucket
 	maxValue := 0.0
 	for _, rec := range st.records {
-		value, ok := dashToFloat(rec[valueField])
+		value, ok := catalog.FloatValue(rec[valueField])
 		if !ok {
 			continue
 		}
@@ -88,7 +88,8 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 		compactRanges = false
 	}
 	var out []string
-	for row := chartH; row > 0; row-- {
+	for rowIndex := range chartH {
+		row := chartH - rowIndex
 		var line strings.Builder
 		line.WriteByte(' ')
 		for i, item := range buckets {
@@ -137,8 +138,8 @@ func dashboardRangeLabel(bounds map[string]any) string {
 	if end == "" {
 		end = "?"
 	}
-	if a, ok := dashToFloat(bounds["start"]); ok {
-		if b, ok := dashToFloat(bounds["end"]); ok && (math.Abs(a) >= 1e6 || math.Abs(b) >= 1e6) {
+	if a, ok := catalog.FloatValue(bounds["start"]); ok {
+		if b, ok := catalog.FloatValue(bounds["end"]); ok && (math.Abs(a) >= 1e6 || math.Abs(b) >= 1e6) {
 			start, end = dashboardDurationRangeBound(bounds["start"], a), dashboardDurationRangeBound(bounds["end"], b)
 		}
 	}
@@ -198,7 +199,7 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 		xField, valField = pickCategoryValueCols(st.records)
 		for _, key := range sortedKeys(st.records[0]) {
 			if key != xField && key != valField {
-				if _, ok := dashToFloat(st.records[0][key]); !ok {
+				if _, ok := catalog.FloatValue(st.records[0][key]); !ok {
 					yField = key
 					break
 				}
@@ -211,7 +212,7 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	minValue, maxValue := math.Inf(1), math.Inf(-1)
 	for _, rec := range st.records {
 		x, y := catalog.SafeText(catalog.FormatValue(rec[xField])), catalog.SafeText(catalog.FormatValue(rec[yField]))
-		value, ok := dashToFloat(rec[valField])
+		value, ok := catalog.FloatValue(rec[valField])
 		if !ok || x == "" || y == "" {
 			continue
 		}
@@ -407,7 +408,7 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 	if xField == "" || yField == "" {
 		var fields []string
 		for _, key := range sortedKeys(st.records[0]) {
-			if _, ok := dashToFloat(st.records[0][key]); ok {
+			if _, ok := catalog.FloatValue(st.records[0][key]); ok {
 				fields = append(fields, key)
 			}
 		}
@@ -422,8 +423,8 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 	var points []point
 	minX, maxX, minY, maxY := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
 	for _, rec := range st.records {
-		x, xok := dashToFloat(rec[xField])
-		y, yok := dashToFloat(rec[yField])
+		x, xok := catalog.FloatValue(rec[xField])
+		y, yok := catalog.FloatValue(rec[yField])
 		if !xok || !yok || math.IsNaN(x) || math.IsNaN(y) {
 			continue
 		}
@@ -494,7 +495,7 @@ func brailleDotBit(x, y int) uint8 {
 
 func dashboardAxisMin(axis *catalog.DashboardAxis, fallback float64) float64 {
 	if axis != nil && axis.Min != nil && strings.EqualFold(axis.Min.Mode, "custom") {
-		if value, ok := dashToFloat(axis.Min.Value); ok {
+		if value, ok := catalog.FloatValue(axis.Min.Value); ok {
 			return value
 		}
 	}
@@ -503,7 +504,7 @@ func dashboardAxisMin(axis *catalog.DashboardAxis, fallback float64) float64 {
 
 func dashboardAxisMax(axis *catalog.DashboardAxis, fallback float64) float64 {
 	if axis != nil && axis.Max != nil && strings.EqualFold(axis.Max.Mode, "custom") {
-		if value, ok := dashToFloat(axis.Max.Value); ok {
+		if value, ok := catalog.FloatValue(axis.Max.Value); ok {
 			return value
 		}
 	}
@@ -529,7 +530,7 @@ func renderTreemapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	var items []item
 	total, maxValue := 0.0, 0.0
 	for _, rec := range st.records {
-		value, ok := dashToFloat(rec[valueField])
+		value, ok := catalog.FloatValue(rec[valueField])
 		if !ok || value < 0 {
 			continue
 		}

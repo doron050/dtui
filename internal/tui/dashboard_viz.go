@@ -22,7 +22,9 @@ type tileRenderState struct {
 	entry            catalog.DashboardTileEntry
 	dql              string // resolved DQL after variable substitution
 	records          []map[string]any
+	queryNotices     []exec.QueryNotification
 	loading          bool
+	queued           bool
 	err              error
 	notices          int
 	mdCache          string
@@ -32,6 +34,8 @@ type tileRenderState struct {
 	showSegmentBadge bool
 	timeframeLabel   string
 	timeframeBadge   string
+	timeframeStart   string
+	timeframeEnd     string
 }
 
 var dashboardHexColorRe = regexp.MustCompile(`#([0-9a-fA-F]{6})`)
@@ -86,9 +90,18 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 			return fitDashboardLines(out, width, maxLines)
 		}
 		if !st.hasLoaded {
-			return fitDashboardLines([]string{theme.Dim.Render("queued…")}, width, maxLines)
+			label := "scroll or zoom to load"
+			if st.queued {
+				label = "queued…"
+			}
+			return fitDashboardLines([]string{theme.Dim.Render(label)}, width, maxLines)
 		}
 		if len(st.records) == 0 {
+			if partialNotice(st.queryNotices) {
+				if notice, ok := noticeFor(st.queryNotices); ok {
+					return fitDashboardLines([]string{theme.Error.Render("⚠ " + notice.text)}, width, maxLines)
+				}
+			}
 			return fitDashboardLines([]string{theme.Dim.Render("∅ no data in timeframe")}, width, maxLines)
 		}
 		return fitDashboardLines(renderDataTile(st, width, maxLines, zoomed), width, maxLines)
@@ -319,8 +332,8 @@ func dashboardColorClass(color string) string {
 }
 
 func dashboardColorRuleMatches(value any, comparator string, target any) bool {
-	if a, ok := dashToFloat(value); ok {
-		if b, ok := dashToFloat(target); ok {
+	if a, ok := catalog.FloatValue(value); ok {
+		if b, ok := catalog.FloatValue(target); ok {
 			switch strings.TrimSpace(comparator) {
 			case ">", "gt":
 				return a > b
@@ -451,7 +464,7 @@ func firstNumericField(rec map[string]any) string {
 		if k == "timeframe" || k == "interval" {
 			continue
 		}
-		if _, ok := dashToFloat(rec[k]); ok {
+		if _, ok := catalog.FloatValue(rec[k]); ok {
 			return k
 		}
 	}
@@ -489,7 +502,7 @@ func dashFloatSeries(v any) []float64 {
 			out = append(out, math.NaN())
 			continue
 		}
-		f, ok := dashToFloat(elem)
+		f, ok := catalog.FloatValue(elem)
 		if !ok {
 			return nil // non-numeric array (e.g. string tags)
 		}
@@ -500,24 +513,6 @@ func dashFloatSeries(v any) []float64 {
 		return nil
 	}
 	return out
-}
-
-func dashToFloat(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case float32:
-		return float64(x), true
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		return f, err == nil
-	default:
-		return 0, false
-	}
 }
 
 func clampLines(lines []string, maxLines int) []string {

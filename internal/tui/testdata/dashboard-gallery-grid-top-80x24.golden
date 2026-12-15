@@ -21,4 +21,4 @@
 │ Meter custom bounds [meter S 1]     │ │ Meter data bounds [meter S 1]        │
 │  64  ERROR+WARN of all              │ │  18  races finished                  │
  j/k tile  enter zoom  v vars  ctrl+q DQL  o browser  pgdn page down  pgup page…
- ≡ dtctl get dashboard dashboard-synthetic-001
+ ≡ dtctl get dashboard 'dashboard-synthetic-001'

@@ -50,7 +50,7 @@ func dashboardCategories(st *tileRenderState) ([]dashboardCategory, []string) {
 	}
 	if len(categories) == 0 {
 		for _, key := range sortedKeys(first) {
-			if _, ok := dashToFloat(first[key]); !ok {
+			if _, ok := catalog.FloatValue(first[key]); !ok {
 				if _, arr := first[key].([]any); !arr {
 					if _, obj := first[key].(map[string]any); !obj && key != "timeframe" && key != "interval" {
 						categories = append(categories, key)
@@ -61,7 +61,7 @@ func dashboardCategories(st *tileRenderState) ([]dashboardCategory, []string) {
 	}
 	if len(fields) == 0 {
 		for _, key := range sortedKeys(first) {
-			if _, ok := dashToFloat(first[key]); ok {
+			if _, ok := catalog.FloatValue(first[key]); ok {
 				fields = append(fields, key)
 			}
 		}
@@ -79,7 +79,7 @@ func dashboardCategories(st *tileRenderState) ([]dashboardCategory, []string) {
 		}
 		values := make([]float64, len(fields))
 		for i, key := range fields {
-			values[i], _ = dashToFloat(rec[key])
+			values[i], _ = catalog.FloatValue(rec[key])
 		}
 		items = append(items, dashboardCategory{label: strings.Join(parts, " · "), values: values})
 	}
@@ -120,6 +120,14 @@ func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catal
 			labels = append(labels, label)
 			field := fields[min(i, len(fields)-1)]
 			values = append(values, catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, field)))
+		}
+		if stacked && len(item.values) > 1 {
+			total := 0.0
+			for _, value := range item.values {
+				total += math.Max(0, value)
+			}
+			values = append(values, catalog.FormatDashboardNumber(total,
+				findUnitOverride(vs.UnitsOverrides, fields[0])))
 		}
 	}
 	if peak == 0 {
@@ -206,7 +214,8 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 	}
 	cellW := max(1, min(3, (width-2)/max(1, groupWidth)))
 	var out []string
-	for row := chartH; row > 0; row-- {
+	for rowIndex := range chartH {
+		row := chartH - rowIndex
 		var line strings.Builder
 		line.WriteString(" ")
 		for i, item := range items {
@@ -280,7 +289,7 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 	items := make([]slice, 0, len(st.records))
 	total := 0.0
 	for _, rec := range st.records {
-		value, ok := dashToFloat(rec[valCol])
+		value, ok := catalog.FloatValue(rec[valCol])
 		if !ok || value < 0 {
 			continue
 		}
@@ -299,6 +308,13 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 	cfg := catalog.DashboardCircleChartCfg{}
 	if vs.ChartSettings != nil && vs.ChartSettings.CircleChartSettings != nil {
 		cfg = *vs.ChartSettings.CircleChartSettings
+	}
+	if total == 0 {
+		totalText := catalog.FormatDashboardNumber(0, findUnitOverride(vs.UnitsOverrides, valCol))
+		return clampLines([]string{
+			" ◉ " + theme.OverlayTitle.Render("total "+totalText),
+			" ⚠ " + theme.Dim.Render("all values are 0"),
+		}, maxLines)
 	}
 	threshold := cfg.GroupingThresholdValue
 	if threshold > 0 {
@@ -322,20 +338,20 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 		}
 		items = kept
 	}
-	if total == 0 {
-		total = 1
-	}
 	barW := max(6, min(60, width-4))
 	widths := make([]int, len(items))
 	widthTotal := 0
 	for i, item := range items {
-		widths[i] = int(math.Round(item.value / total * float64(barW)))
+		widths[i] = max(0, min(barW, int(math.Round(item.value/total*float64(barW)))))
 		if item.value > 0 && widths[i] == 0 && barW >= len(items) {
 			widths[i] = 1
 		}
 		widthTotal += widths[i]
 	}
-	for widthTotal > barW {
+	for range len(widths) * barW {
+		if widthTotal <= barW {
+			break
+		}
 		largest := -1
 		for i, width := range widths {
 			if width > 0 && (largest < 0 || width > widths[largest]) {
@@ -400,7 +416,7 @@ func renderTopListTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	}
 	var items []item
 	for _, rec := range st.records {
-		value, ok := dashToFloat(rec[valCol])
+		value, ok := catalog.FloatValue(rec[valCol])
 		if !ok {
 			continue
 		}
@@ -469,7 +485,7 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	}
 	minValue, maxValue := math.Inf(1), 0.0
 	for _, rec := range st.records {
-		if value, ok := dashToFloat(rec[valueField]); ok {
+		if value, ok := catalog.FloatValue(rec[valueField]); ok {
 			minValue = math.Min(minValue, value)
 			maxValue = math.Max(maxValue, value)
 		}
@@ -493,7 +509,7 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 		line.WriteByte(' ')
 		for i := start; i < end; i++ {
 			rec := st.records[i]
-			value, ok := dashToFloat(rec[valueField])
+			value, ok := catalog.FloatValue(rec[valueField])
 			if !ok {
 				value = 0
 			}
@@ -571,7 +587,7 @@ func renderCategoricalTile(st *tileRenderState, width, maxLines int, zoomed, sho
 	var items []item
 	var maxV, total float64
 	for _, rec := range st.records {
-		v, ok := dashToFloat(rec[valCol])
+		v, ok := catalog.FloatValue(rec[valCol])
 		if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
 			continue
 		}
@@ -659,7 +675,7 @@ func pickCategoryValueCols(records []map[string]any) (catCol, valCol string) {
 		if k == "timeframe" || k == "interval" {
 			continue
 		}
-		if _, isNum := dashToFloat(rec[k]); isNum {
+		if _, isNum := catalog.FloatValue(rec[k]); isNum {
 			if valCol == "" {
 				valCol = k
 			}

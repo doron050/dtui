@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/Dynatrace/dtctl/pkg/exec"
 
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 )
@@ -28,6 +31,7 @@ type dashVarState struct {
 	resolved bool
 	loading  bool
 	err      error
+	cycle    bool
 }
 
 type varPickerMode int
@@ -49,8 +53,12 @@ type dashboardView struct {
 	name string
 	rec  map[string]any // list-row metadata for links/fallback
 
-	tf           catalog.Timeframe
-	tfOverridden bool
+	tf               catalog.Timeframe
+	tfOverridden     bool
+	viewCtx          context.Context
+	viewCancel       context.CancelFunc
+	generationCtx    context.Context
+	generationCancel context.CancelFunc
 
 	doc        *catalog.DashboardDoc
 	docLoading bool
@@ -59,10 +67,12 @@ type dashboardView struct {
 	vars     []*dashVarState
 	varByKey map[string]*dashVarState
 
-	tiles      []*tileRenderState
-	rowIndices [][]int // visual layout rows -> indices into tiles
-	tileQueue  []int
-	inFlight   int
+	tiles               []*tileRenderState
+	rowIndices          [][]int // visual layout rows -> indices into tiles
+	tileRanges          []dashboardLineRange
+	tileQueue           []int
+	inFlight            int
+	tileQueriesPrepared bool
 
 	focus      int // focused tile index
 	scrollY    int // vertical scroll offset in lines (grid mode)
@@ -85,42 +95,62 @@ func newDashboardView(ds *dataSource, id, name string, rec map[string]any, tf ca
 	if name == "" {
 		name = id
 	}
+	viewCtx, viewCancel := context.WithCancel(context.Background())
 	return &dashboardView{
-		ds:       ds,
-		id:       id,
-		name:     name,
-		rec:      rec,
-		tf:       tf,
-		varByKey: map[string]*dashVarState{},
+		ds:         ds,
+		id:         id,
+		name:       name,
+		rec:        rec,
+		tf:         tf,
+		viewCtx:    viewCtx,
+		viewCancel: viewCancel,
+		varByKey:   map[string]*dashVarState{},
 	}
 }
 
 func (v *dashboardView) Init() tea.Cmd { return v.Refresh() }
 
 func (v *dashboardView) Refresh() tea.Cmd {
-	v.seq++
-	v.docLoading = true
-	v.docErr = nil
-	v.tiles = nil
-	v.rowIndices = nil
-	v.tileQueue = nil
-	v.inFlight = 0
-	v.vars = nil
-	v.varByKey = map[string]*dashVarState{}
-	v.focus = 0
-	v.scrollY = 0
-	v.zoomed = false
-	v.zoomScroll = 0
-	return v.ds.call(dashDocOwner{v}, v.seq, "dashboard-doc", catalog.Scope{}, v.id)
+	if v.doc == nil || v.docLoading {
+		return v.loadDocument()
+	}
+	refreshable := make(map[int]bool)
+	for i, st := range v.tiles {
+		if st.hasLoaded || st.loading || st.queued {
+			refreshable[i] = true
+		}
+	}
+	if len(refreshable) == 0 {
+		refreshable = nil
+	}
+	v.beginGeneration()
+	hasPendingVariable := false
+	for _, vs := range v.vars {
+		if vs.def.Type == "query" && vs.loading {
+			vs.loading = false
+			vs.resolved = false
+			vs.err = nil
+		}
+		if vs.def.Type == "query" && !vs.resolved {
+			hasPendingVariable = true
+		}
+	}
+	v.tileQueriesPrepared = false
+	if hasPendingVariable {
+		return v.dispatchPendingVarsOrTiles()
+	}
+	v.prepareTileQueries()
+	return v.scheduleVisibleTiles(refreshable)
 }
 
 func (v *dashboardView) SetTimeframe(tf catalog.Timeframe) tea.Cmd {
 	v.tf = tf
 	v.tfOverridden = true
 	if v.doc == nil {
-		return v.Refresh()
+		return v.loadDocument()
 	}
-	v.seq++
+	v.beginGeneration()
+	v.invalidateTileQueries()
 	return v.reloadVarsAndTiles()
 }
 
@@ -146,9 +176,14 @@ func (v *dashboardView) Crumb() string {
 
 func (v *dashboardView) Echo() string {
 	if t := v.focusedTile(); t != nil && t.entry.Tile.Type == "data" && t.dql != "" {
-		return v.ds.echoQueryWithSegments(t.dql, t.segments)
+		return v.ds.echoQueryWithOpts(t.dql, queryOpts{
+			timeframeStart: t.timeframeStart,
+			timeframeEnd:   t.timeframeEnd,
+			segments:       t.segments,
+			segmentsSet:    true,
+		})
 	}
-	return fmt.Sprintf("dtctl get dashboard %s", v.id)
+	return "dtctl get dashboard " + catalog.ShellSingleQuote(v.id)
 }
 
 func (v *dashboardView) DQL() string {
@@ -233,7 +268,7 @@ func (v *dashboardView) Update(msg tea.Msg) tea.Cmd {
 	switch m := msg.(type) {
 	case bodySizeMsg:
 		v.width, v.height = m.width, m.height
-		return nil
+		return v.scheduleVisibleTiles(nil)
 	case dataMsg:
 		return v.handleData(m)
 	case tea.KeyMsg:
@@ -311,6 +346,7 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 		st.loading = false
 		st.hasLoaded = true
 		st.records = msg.records
+		st.queryNotices = append([]exec.QueryNotification(nil), msg.notices...)
 		st.err = msg.err
 		st.notices = len(msg.notices)
 		if v.inFlight > 0 {
@@ -332,7 +368,7 @@ func (v *dashboardView) handleKey(msg tea.KeyMsg) tea.Cmd {
 		case "esc", "z", "enter":
 			v.zoomed = false
 			v.zoomScroll = 0
-			return claimKey
+			return v.claimGridKey()
 		case "j", "down":
 			v.zoomScroll++
 			return claimKey
@@ -359,32 +395,32 @@ func (v *dashboardView) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if len(v.tiles) > 0 && v.focus < len(v.tiles)-1 {
 			v.focus++
 		}
-		return claimKey
+		return v.claimGridKey()
 	case "k", "up", "shift+tab", "h", "left":
 		if v.focus > 0 {
 			v.focus--
 		}
-		return claimKey
+		return v.claimGridKey()
 	case "g":
 		v.focus = 0
 		v.scrollY = 0
-		return claimKey
+		return v.claimGridKey()
 	case "G":
 		if len(v.tiles) > 0 {
 			v.focus = len(v.tiles) - 1
 		}
-		return claimKey
+		return v.claimGridKey()
 	case "pgdn", "pgdown", "ctrl+d":
 		v.moveGridPage(1)
-		return claimKey
+		return v.claimGridKey()
 	case "pgup", "pageup", "ctrl+u":
 		v.moveGridPage(-1)
-		return claimKey
+		return v.claimGridKey()
 	case "enter", "z":
 		if len(v.tiles) > 0 {
 			v.zoomed = true
 			v.zoomScroll = 0
-			return claimKey
+			return v.claimGridKey()
 		}
 	case "v":
 		editable := v.editableVisibleVars()

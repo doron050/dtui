@@ -272,7 +272,16 @@ func dashboardGalleryView(t *testing.T) *dashboardView {
 		runFn: dashboardGalleryRun,
 	}
 	v := newDashboardView(ds, "dashboard-synthetic-001", "Synthetic gallery", nil, catalog.DefaultTimeframe)
+	v.Update(bodySizeMsg{width: 160, height: 46})
 	driveCmd(v, v.Init())
+	for i := range v.tiles {
+		v.focus = i
+		v.zoomed = true
+		driveCmd(v, v.scheduleVisibleTiles(nil))
+		v.zoomed = false
+	}
+	v.focus = 0
+	v.scrollY = 0
 	if v.Busy() {
 		t.Fatal("gallery dashboard still has pending tiles")
 	}

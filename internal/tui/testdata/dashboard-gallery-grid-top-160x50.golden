@@ -47,4 +47,4 @@
 ╭──────────────────────────────────────────────────╮ ╭──────────────────────────────────────────────────╮ ╭────────────────────────────────────────────────────╮
 │ Duration band [band S 1]                         │ │ Bars horizontal grouped [bars S 2]               │ │ Bars horizontal stacked [bars S 2]                 │
  j/k tile  enter zoom  v vars  ctrl+q DQL  o browser  pgdn page down  pgup page up  : views  t timeframe  S segments  r refresh  esc back  ? help  q quit
- ≡ dtctl get dashboard dashboard-synthetic-001
+ ≡ dtctl get dashboard 'dashboard-synthetic-001'

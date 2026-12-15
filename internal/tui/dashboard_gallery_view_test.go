@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -169,6 +170,15 @@ func TestDashboardSingleValueColorRulesAndViewNavigation(t *testing.T) {
 	}
 }
 
+func TestDashboardUnsupportedDocumentVersionShowsNotice(t *testing.T) {
+	v := dashboardGalleryView(t)
+	v.doc.Version = 22
+	view := ansi.Strip(v.View(100, 30))
+	if !strings.Contains(view, "version 22") || !strings.Contains(view, "best-effort") {
+		t.Fatalf("unsupported dashboard version has no visible notice:\n%s", view)
+	}
+}
+
 func TestDashboardTileMetadataAndClipping(t *testing.T) {
 	v := dashboardGalleryView(t)
 	timeCard := ansi.Strip(v.renderTileCard(mustTileIndex(t, v.doc, "42"), 80, false))
@@ -196,6 +206,114 @@ func TestDashboardTileMetadataAndClipping(t *testing.T) {
 		if width := ansi.StringWidth(ansi.Strip(line)); width > 18 {
 			t.Errorf("rendered line width = %d, want <=18: %q", width, line)
 		}
+	}
+}
+
+func TestDashboardEmptyPartialResultsShowNotice(t *testing.T) {
+	cases := []struct {
+		name    string
+		notices []exec.QueryNotification
+		want    string
+	}{
+		{name: "scan limit", notices: scanLimitNotices(), want: "partial result"},
+		{
+			name: "timeout",
+			notices: []exec.QueryNotification{{
+				Severity:         "WARNING",
+				NotificationType: "FETCH_TIMEOUT",
+			}},
+			want: "fetch timed out",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &tileRenderState{
+				entry:        catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Type: "data", Visualization: "table"}},
+				hasLoaded:    true,
+				queryNotices: tc.notices,
+			}
+			body := ansi.Strip(strings.Join(renderTileBody(st, 80, 8, false), "\n"))
+			if !strings.Contains(body, tc.want) || strings.Contains(body, "no data in timeframe") {
+				t.Errorf("empty partial result body = %q, want notice %q", body, tc.want)
+			}
+		})
+	}
+}
+
+func TestDashboardZoomScrollReachesLastTableRowAndMarkdownParagraph(t *testing.T) {
+	records := make([]map[string]any, 40)
+	for i := range records {
+		records[i] = map[string]any{"row": fmt.Sprintf("synthetic-row-%02d", i)}
+	}
+	table := &tileRenderState{
+		entry: catalog.DashboardTileEntry{
+			ID:   "synthetic-table",
+			Tile: catalog.DashboardTile{Type: "data", Title: "Table", Visualization: "table"},
+		},
+		records:   records,
+		hasLoaded: true,
+	}
+	v := &dashboardView{tiles: []*tileRenderState{table}, focus: 0, zoomed: true, height: 8}
+	for range 40 {
+		v.handleKey(tea.KeyMsg{Type: tea.KeyPgDown})
+		v.renderZoomedTile(60, 8)
+	}
+	tableEnd := ansi.Strip(v.renderZoomedTile(60, 8))
+	if !strings.Contains(tableEnd, "synthetic-row-39") {
+		t.Errorf("zoomed table end missing final row:\n%s", tableEnd)
+	}
+
+	paragraphs := make([]string, 40)
+	for i := range paragraphs {
+		paragraphs[i] = fmt.Sprintf("synthetic paragraph %02d", i)
+	}
+	markdown := &tileRenderState{
+		entry: catalog.DashboardTileEntry{
+			ID: "synthetic-markdown",
+			Tile: catalog.DashboardTile{
+				Type: "markdown", Title: "Markdown", Content: strings.Join(paragraphs, "\n\n"),
+			},
+		},
+	}
+	v.tiles[0] = markdown
+	v.zoomScroll = 0
+	for range 40 {
+		v.handleKey(tea.KeyMsg{Type: tea.KeyPgDown})
+		v.renderZoomedTile(60, 8)
+	}
+	markdownEnd := ansi.Strip(v.renderZoomedTile(60, 8))
+	if !strings.Contains(markdownEnd, "synthetic paragraph 39") {
+		t.Errorf("zoomed markdown end missing final paragraph:\n%s", markdownEnd)
+	}
+}
+
+func TestDashboardVariableBadgeAndFallbackIDTextIsSafe(t *testing.T) {
+	v := dashboardGalleryView(t)
+	if len(v.vars) == 0 {
+		t.Fatal("gallery fixture has no variables")
+	}
+	hostile := "\x1b]52;c;synthetic\x07"
+	v.vars[0].def.Key = "key" + hostile
+	v.vars[0].selected = []string{"value" + hostile}
+	if got := v.renderVarsBar(120); strings.Contains(got, hostile) {
+		t.Errorf("variable bar contains unsafe text: %q", got)
+	}
+	v.tf.Label = "timeframe" + hostile
+	if got := v.renderHeader(120); strings.Contains(got, hostile) {
+		t.Errorf("timeframe badge contains unsafe text: %q", got)
+	}
+
+	entry := catalog.DashboardTileEntry{
+		ID:   hostile,
+		Tile: catalog.DashboardTile{Type: "unsupported" + hostile},
+	}
+	if got := dashboardTileTitle(entry); strings.Contains(got, hostile) {
+		t.Errorf("fallback title contains unsafe text: %q", got)
+	}
+	v.tiles = []*tileRenderState{{entry: entry}}
+	v.focus = 0
+	if card := v.renderTileCard(0, 60, false); strings.Contains(card, hostile) {
+		t.Errorf("tile card badge contains unsafe text: %q", card)
 	}
 }
 

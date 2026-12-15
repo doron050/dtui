@@ -60,9 +60,9 @@ can't do both is incomplete.
 3. **Every keystroke has a query budget**
    ([ADR-0013](../adr/0013-query-budget.md)). One primary scoped query per
    navigation action, one batched enrichment per page, no cross-signal
-   correlation in curated views. Dashboard documents run their own read-only
-   tile queries under the exception in ADR-0021. The escape hatch is
-   user-owned, with cost made visible rather than forbidden.
+   correlation in curated views. Dashboard documents use ADR-0021's bounded
+   read-only query budget under ADR-0013, not in place of it. The escape hatch
+   is user-owned, with cost made visible rather than forbidden.
 4. **Zero configuration** ([ADR-0010](../adr/0010-curated-defaults-runtime-discovery.md)).
    dtui works on an arbitrary tenant out of the box: curated defaults plus
    runtime discovery, never per-user setup. Configuration surface *is*

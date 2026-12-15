@@ -180,7 +180,7 @@ func TestSegmentPickerToggleApplyClear(t *testing.T) {
 	if header := a.renderHeader(); !strings.Contains(header, "◐ payments-prod +1") {
 		t.Errorf("header misses segment pill: %q", header)
 	}
-	if echo := a.top().Echo(); !strings.Contains(echo, "-S uid-a") || !strings.Contains(echo, "-S uid-b") {
+	if echo := a.top().Echo(); !strings.Contains(echo, "-S 'uid-a'") || !strings.Contains(echo, "-S 'uid-b'") {
 		t.Errorf("Echo misses -S flags: %q", echo)
 	}
 

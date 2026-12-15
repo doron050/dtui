@@ -8,6 +8,7 @@ import (
 )
 
 func TestDashboardRendererFamilies(t *testing.T) {
+	pinSnapshotClock(t)
 	doc := dashboardGalleryDoc(t)
 	cases := []struct {
 		id   string

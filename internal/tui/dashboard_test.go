@@ -162,6 +162,7 @@ func TestDashboardViewLoadsVariablesAndRendersAllTileTypes(t *testing.T) {
 	}
 
 	v := newDashboardView(ds, "dash-1", "Fleet Overview", nil, catalog.DefaultTimeframe)
+	v.Update(bodySizeMsg{width: 140, height: 76})
 	driveCmd(v, v.Init())
 
 	if v.Busy() {
@@ -243,6 +244,7 @@ func TestDashboardViewVariablePickerRequeriesTiles(t *testing.T) {
 		},
 	}
 	v := newDashboardView(ds, "d1", "D1", nil, catalog.DefaultTimeframe)
+	v.Update(bodySizeMsg{width: 120, height: 36})
 	driveCmd(v, v.Init())
 
 	// Open variable picker ('v'), select first var ($Service), pick 2nd option ("payments").

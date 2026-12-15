@@ -174,11 +174,13 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 
 func extractTimeseries(records []map[string]any, vs catalog.DashboardVizSettings) []dashSeries {
 	var wanted []string
+	filterByAxis := false
 	if vs.ChartSettings != nil && vs.ChartSettings.FieldMapping != nil {
 		mapping := vs.ChartSettings.FieldMapping
 		wanted = append(wanted, mapping.LeftAxisValues...)
 		wanted = append(wanted, mapping.RightAxisValues...)
 		wanted = append(wanted, mapping.Lower, mapping.Upper, mapping.LowerField, mapping.UpperField)
+		filterByAxis = len(mapping.LeftAxisValues) > 0 || len(mapping.RightAxisValues) > 0
 	}
 	if vs.ChartSettings != nil && vs.ChartSettings.BandChartSettings != nil {
 		wanted = append(wanted, vs.ChartSettings.BandChartSettings.Lower, vs.ChartSettings.BandChartSettings.Upper)
@@ -195,7 +197,7 @@ func extractTimeseries(records []map[string]any, vs catalog.DashboardVizSettings
 					filtered = append(filtered, w)
 				}
 			}
-			if len(filtered) > 0 {
+			if len(filtered) > 0 && filterByAxis {
 				arrFields = filtered
 			}
 		}
@@ -263,7 +265,8 @@ func renderDashboardSeriesGraph(series []dashSeries, width, height int, minV, ma
 			y := pixelH - 1 - int(normalized*float64(pixelH-1))
 			y = max(0, min(pixelH-1, y))
 			if filled {
-				for fillY := y; fillY < pixelH; fillY++ {
+				for offset := range pixelH - y {
+					fillY := y + offset
 					setDashboardPixel(bits, owners, x, fillY, i)
 				}
 			} else {
@@ -406,10 +409,11 @@ func drawDashboardLine(bits [][]uint8, owners [][]int, x0, y0, x1, y1, owner int
 		sy = 1
 	}
 	err := dx - dy
-	for {
+	steps := max(dx, dy) + 1
+	for range steps {
 		setDashboardPixel(bits, owners, x0, y0, owner)
 		if x0 == x1 && y0 == y1 {
-			break
+			return
 		}
 		e2 := 2 * err
 		if e2 > -dy {
@@ -452,7 +456,8 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 		seriesValues[i] = resampleSeries(series[i].values, bucketLimit)
 	}
 	var out []string
-	for row := chartH; row > 0; row-- {
+	for rowIndex := range chartH {
+		row := chartH - rowIndex
 		var line strings.Builder
 		line.WriteByte(' ')
 		for bucket := 0; bucket < bucketLimit; bucket++ {
@@ -585,7 +590,7 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	topLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(maxValue, series[unitSeries].unit), yAxisW, "…"))
 	bottomLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(minValue, series[unitSeries].unit), yAxisW, "…"))
 	var out []string
-	for row := 0; row < chartH; row++ {
+	for row := range chartH {
 		yValue := maxValue - float64(row)/float64(max(1, chartH-1))*(maxValue-minValue)
 		var line strings.Builder
 		line.WriteByte(' ')
@@ -596,7 +601,7 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 			axisLabel, tick = bottomLabel, "┤"
 		}
 		line.WriteString(theme.Dim.Render(axisLabel + tick))
-		for col := 0; col < chartW; col++ {
+		for col := range chartW {
 			glyph := " "
 			if col < len(lows) && col < len(highs) && !math.IsNaN(lows[col]) && !math.IsNaN(highs[col]) {
 				lower, upper := math.Min(lows[col], highs[col]), math.Max(lows[col], highs[col])
@@ -783,7 +788,8 @@ func dashboardSeriesFirstLast(vals []float64) (first, last float64, ok bool) {
 	if !ok {
 		return 0, 0, false
 	}
-	for i := len(vals) - 1; i >= 0; i-- {
+	for offset := range len(vals) {
+		i := len(vals) - 1 - offset
 		if !math.IsNaN(vals[i]) && !math.IsInf(vals[i], 0) {
 			return first, vals[i], true
 		}

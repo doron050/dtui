@@ -523,7 +523,9 @@ func (a *app) dispatch(msg tea.Msg) tea.Cmd {
 
 	case queryMsg:
 		v := newQueryView(a.ds, msg.dql, a.tf, a.qhist)
-		if msg.segmentsSet {
+		if msg.optsSet {
+			v.setQueryOptions(msg.opts)
+		} else if msg.segmentsSet {
 			v.setQuerySegments(msg.segments)
 		}
 		return a.navigate(v, false)
@@ -689,6 +691,8 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 			dql := ""
 			var segments []exec.FilterSegmentRef
 			segmentsSet := false
+			var opts queryOpts
+			optsSet := false
 			if p, ok := top.(dqlProvider); ok {
 				dql = p.DQL()
 			}
@@ -696,10 +700,17 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 				if tile := dashboard.focusedTile(); tile != nil {
 					segments = append([]exec.FilterSegmentRef(nil), tile.segments...)
 					segmentsSet = true
+					opts = queryOpts{
+						timeframeStart: tile.timeframeStart,
+						timeframeEnd:   tile.timeframeEnd,
+						segments:       segments,
+						segmentsSet:    true,
+					}
+					optsSet = true
 				}
 			}
 			return func() tea.Msg {
-				return queryMsg{dql: dql, segments: segments, segmentsSet: segmentsSet}
+				return queryMsg{dql: dql, segments: segments, segmentsSet: segmentsSet, opts: opts, optsSet: optsSet}
 			}
 		case "y":
 			return a.yankSelection()
@@ -1305,10 +1316,10 @@ func (a *app) renderFooter() string {
 	case a.notice.text != "" && a.notice.warn:
 		line2 = " " + theme.Warn.Render("⚠ "+a.notice.text)
 	case a.notice.text != "":
-		line2 = " " + theme.Echo.Render("≈ "+a.notice.text)
+		line2 = " " + theme.Echo.Render("≈ "+strings.Join(strings.Fields(a.notice.text), " "))
 	default:
 		if echo := a.top().Echo(); echo != "" {
-			line2 = " " + theme.Echo.Render("≡ "+echo)
+			line2 = " " + theme.Echo.Render("≡ "+strings.Join(strings.Fields(echo), " "))
 		}
 	}
 	return line1 + "\n" + ansi.Truncate(line2, a.width, "…")

@@ -39,7 +39,8 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 	val := rec[field]
 	valueSeries := dashFloatSeries(val)
 	if len(valueSeries) > 0 {
-		for i := len(valueSeries) - 1; i >= 0; i-- {
+		for offset := range len(valueSeries) {
+			i := len(valueSeries) - 1 - offset
 			if !math.IsNaN(valueSeries[i]) {
 				val = valueSeries[i]
 				break
@@ -49,7 +50,7 @@ func renderSingleValueTile(st *tileRenderState, width, maxLines int) []string {
 	uo := findUnitOverride(vs.UnitsOverrides, field)
 
 	var text string
-	if f, ok := dashToFloat(val); ok {
+	if f, ok := catalog.FloatValue(val); ok {
 		text = catalog.FormatDashboardNumber(f, uo)
 	} else {
 		text = catalog.SafeText(catalog.FormatValue(val))
@@ -155,7 +156,7 @@ func renderMeterTile(st *tileRenderState, width, maxLines int, gauge bool) []str
 	if field == "" {
 		return renderSingleValueTile(st, width, maxLines)
 	}
-	val, _ := dashToFloat(rec[field])
+	val, _ := catalog.FloatValue(rec[field])
 	uo := findUnitOverride(vs.UnitsOverrides, field)
 	formatted := catalog.FormatDashboardNumber(val, uo)
 	minVal, maxVal := 0.0, val
@@ -212,7 +213,7 @@ func dashboardValueBound(bound *catalog.DashboardBound, mapping *catalog.Dashboa
 		return fallback
 	}
 	if strings.EqualFold(bound.Mode, "custom") {
-		if value, ok := dashToFloat(bound.Value); ok {
+		if value, ok := catalog.FloatValue(bound.Value); ok {
 			return value
 		}
 	}
@@ -221,7 +222,7 @@ func dashboardValueBound(bound *catalog.DashboardBound, mapping *catalog.Dashboa
 		if isMin {
 			field = mapping.MinDataField
 		}
-		if value, ok := dashToFloat(rec[field]); ok {
+		if value, ok := catalog.FloatValue(rec[field]); ok {
 			return value
 		}
 	}

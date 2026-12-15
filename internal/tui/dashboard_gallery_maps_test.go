@@ -53,6 +53,26 @@ func TestDashboardMapPieGaugeTableAndDurationRegressions(t *testing.T) {
 	if !strings.Contains(tinyPieText, "<0.1%") {
 		t.Errorf("tiny pie slice percentage = %s", tinyPieText)
 	}
+	for _, viz := range []string{"pieChart", "donutChart"} {
+		t.Run(viz+"-all-zero", func(t *testing.T) {
+			zero := &tileRenderState{
+				entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Visualization: viz}},
+				records: []map[string]any{
+					{"service": "first", "requests": "0"},
+					{"service": "second", "requests": "0"},
+				},
+			}
+			text := ansi.Strip(strings.Join(renderPieTile(zero, 100, 12, true, viz == "donutChart"), "\n"))
+			if !strings.Contains(text, "total 0") || !strings.Contains(text, "all values are 0") {
+				t.Errorf("%s all-zero output missing total/notice:\n%s", viz, text)
+			}
+			for _, glyph := range []string{"█", "▓", "▒", "░"} {
+				if strings.Contains(text, glyph) {
+					t.Errorf("%s all-zero output has a filled slice %q:\n%s", viz, glyph, text)
+				}
+			}
+		})
+	}
 
 	for _, test := range []struct {
 		slug string

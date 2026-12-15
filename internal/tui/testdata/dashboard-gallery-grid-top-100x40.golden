@@ -37,4 +37,4 @@
 │        96┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣠⣤⣤⣶⣶⣿  │ │                                            █   │
 │          │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣤⣤⣴⣶⡆⠀⠀⢸⣿⣿⣿⣿⣿⣿⣿  │ │  █ █ █ █ █ █ █ █ █ █ █ █ █ █ █ █ █ █ █ █ █ █   │
  j/k tile  enter zoom  v vars  ctrl+q DQL  o browser  pgdn page down  pgup page up  : views  t time…
- ≡ dtctl get dashboard dashboard-synthetic-001
+ ≡ dtctl get dashboard 'dashboard-synthetic-001'

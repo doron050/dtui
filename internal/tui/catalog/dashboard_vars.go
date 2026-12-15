@@ -170,6 +170,50 @@ func SortVariablesByDeps(vars []DashboardVariable) []DashboardVariable {
 	return out
 }
 
+// CyclicVariables returns query variable keys that belong to a dependency cycle.
+func CyclicVariables(vars []DashboardVariable) map[string]bool {
+	known := make(map[string]bool, len(vars))
+	deps := make(map[string][]string, len(vars))
+	for _, v := range vars {
+		known[v.Key] = true
+	}
+	for _, v := range vars {
+		if v.Type == "query" {
+			deps[v.Key] = VariableDeps(v.Input, known)
+		}
+	}
+
+	state := make(map[string]uint8, len(vars))
+	stack := make([]string, 0, len(vars))
+	stackIndex := make(map[string]int, len(vars))
+	cyclic := make(map[string]bool)
+	var visit func(string)
+	visit = func(key string) {
+		state[key] = 1
+		stackIndex[key] = len(stack)
+		stack = append(stack, key)
+		for _, dep := range deps[key] {
+			switch state[dep] {
+			case 0:
+				visit(dep)
+			case 1:
+				for _, cycleKey := range stack[stackIndex[dep]:] {
+					cyclic[cycleKey] = true
+				}
+			}
+		}
+		stack = stack[:len(stack)-1]
+		delete(stackIndex, key)
+		state[key] = 2
+	}
+	for _, v := range vars {
+		if state[v.Key] == 0 {
+			visit(v.Key)
+		}
+	}
+	return cyclic
+}
+
 // ParseCSVOptions splits a CSV variable's input into trimmed non-empty options.
 func ParseCSVOptions(input string) []string {
 	parts := strings.Split(input, ",")

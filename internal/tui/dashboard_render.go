@@ -11,6 +11,11 @@ import (
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
 
+type dashboardLineRange struct {
+	start int
+	end   int
+}
+
 // --- View --------------------------------------------------------------------
 
 func (v *dashboardView) View(width, height int) string {
@@ -25,6 +30,10 @@ func (v *dashboardView) View(width, height int) string {
 	var b strings.Builder
 	b.WriteString(v.renderHeader(width) + "\n")
 	headerLines := 1
+	if notice := v.renderSchemaNotice(width); notice != "" {
+		b.WriteString(notice + "\n")
+		headerLines++
+	}
 
 	if bar := v.renderVarsBar(width); bar != "" {
 		b.WriteString(bar + "\n")
@@ -58,7 +67,7 @@ func (v *dashboardView) View(width, height int) string {
 
 func (v *dashboardView) renderHeader(width int) string {
 	title := " " + theme.OverlayTitle.Render(catalog.SafeText(v.name))
-	tfBadge := theme.Badge.Render(v.tf.Label)
+	tfBadge := theme.Badge.Render(catalog.SafeText(v.tf.Label))
 	var statusStr string
 	if v.doc != nil {
 		totalData, doneData := 0, 0
@@ -83,14 +92,29 @@ func (v *dashboardView) renderHeader(width int) string {
 	return ansi.Truncate(line, width, "…")
 }
 
+func (v *dashboardView) renderSchemaNotice(width int) string {
+	if v.doc == nil || catalog.DashboardDocVersionSupported(v.doc.Version) {
+		return ""
+	}
+	message := fmt.Sprintf(
+		" ⚠ Dashboard document version %d is outside the supported version %d; parsed best-effort",
+		v.doc.Version,
+		catalog.DashboardDocSupportedVersion,
+	)
+	return ansi.Truncate(theme.Error.Render(message), width, "…")
+}
+
 func (v *dashboardView) renderVarsBar(width int) string {
 	var parts []string
 	for _, vs := range v.vars {
 		if !vs.def.IsVisible() {
 			continue
 		}
+		key := catalog.SafeText(vs.def.Key)
 		var valStr string
 		switch {
+		case vs.cycle:
+			valStr = theme.Error.Render("cycle; default")
 		case vs.loading:
 			valStr = theme.Spinner.Render(theme.Spin())
 		case vs.err != nil:
@@ -104,7 +128,7 @@ func (v *dashboardView) renderVarsBar(width int) string {
 		default:
 			valStr = theme.HeaderVal.Render(fmt.Sprintf("%d selected", len(vs.selected)))
 		}
-		parts = append(parts, theme.Label.Render("$"+vs.def.Key)+"="+valStr)
+		parts = append(parts, theme.Label.Render("$"+key)+"="+valStr)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -115,6 +139,7 @@ func (v *dashboardView) renderVarsBar(width int) string {
 func (v *dashboardView) renderGrid(width, bodyH int) string {
 	var allLines []string
 	focusStart, focusEnd := 0, 0
+	v.tileRanges = make([]dashboardLineRange, len(v.tiles))
 
 	for _, idxs := range v.rowIndices {
 		// Keep narrow terminal cards side-by-side when each still has a body
@@ -127,6 +152,7 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 				card := v.renderTileCard(idx, width, false)
 				cardLines := strings.Split(card, "\n")
 				allLines = append(allLines, cardLines...)
+				v.tileRanges[idx] = dashboardLineRange{start: start, end: len(allLines) - 1}
 				if idx == v.focus {
 					focusStart, focusEnd = start, len(allLines)-1
 				}
@@ -170,7 +196,11 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 			joined = lipgloss.JoinHorizontal(lipgloss.Top, joined, " ", cards[i])
 		}
 		start := len(allLines)
-		allLines = append(allLines, strings.Split(joined, "\n")...)
+		joinedLines := strings.Split(joined, "\n")
+		allLines = append(allLines, joinedLines...)
+		for _, idx := range idxs {
+			v.tileRanges[idx] = dashboardLineRange{start: start, end: len(allLines) - 1}
+		}
 		if rowHasFocus {
 			focusStart, focusEnd = start, len(allLines)-1
 		}
@@ -203,13 +233,13 @@ func (v *dashboardView) renderTileCard(idx, cardW int, zoomed bool) string {
 
 	// Tile header line inside card.
 	titleText := dashboardTileTitle(st.entry)
-	badge := tileVizBadge(st.entry.Tile)
+	badge := catalog.SafeText(tileVizBadge(st.entry.Tile))
 	if st.timeframeLabel != "" {
 		gridLabel := st.timeframeBadge
 		if gridLabel == "" {
 			gridLabel = st.timeframeLabel
 		}
-		badge += " ⏱" + gridLabel
+		badge += " ⏱" + catalog.SafeText(gridLabel)
 	}
 	if st.showSegmentBadge {
 		badge += " S"
@@ -223,7 +253,7 @@ func (v *dashboardView) renderTileCard(idx, cardW int, zoomed bool) string {
 			meta += " ⚠"
 		}
 	}
-	badgePart := theme.Dim.Render("[" + badge + meta + "]")
+	badgePart := theme.Dim.Render("[" + catalog.SafeText(badge) + meta + "]")
 	titleMax := max(1, innerW-ansi.StringWidth(badgePart)-2)
 	titleStyle := theme.PanelTitle2
 	if focused {
@@ -327,17 +357,17 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 		return ""
 	}
 	innerW := max(12, width-4)
-	bodyLines := renderTileBody(st, innerW, max(10, bodyH-4), true)
+	bodyLines := renderTileBody(st, innerW, int(^uint(0)>>1), true)
 
 	titleText := dashboardTileTitle(st.entry)
-	badge := tileVizBadge(st.entry.Tile)
+	badge := catalog.SafeText(tileVizBadge(st.entry.Tile))
 	if st.timeframeLabel != "" {
-		badge += "  ⏱ " + st.timeframeLabel
+		badge += "  ⏱ " + catalog.SafeText(st.timeframeLabel)
 	}
 	if st.showSegmentBadge {
 		badge += "  S"
 	}
-	hdr := " " + theme.OverlayTitle.Render(titleText) + "  " + theme.Badge.Render(badge)
+	hdr := " " + theme.OverlayTitle.Render(titleText) + "  " + theme.Badge.Render(catalog.SafeText(badge))
 	var lines []string
 	lines = append(lines, hdr)
 	if st.entry.Tile.Description != "" {
@@ -361,7 +391,7 @@ func dashboardTileTitle(entry catalog.DashboardTileEntry) string {
 	if entry.Tile.Type == "markdown" {
 		return "Markdown"
 	}
-	return "Tile " + entry.ID
+	return "Tile " + catalog.SafeText(entry.ID)
 }
 
 func (v *dashboardView) renderVarPicker(width, bodyH int) string {
@@ -389,12 +419,12 @@ func (v *dashboardView) renderVarPicker(width, bodyH int) string {
 			if vs.def.Type == "code" {
 				varType = "code variable — default only"
 			}
-			row := fmt.Sprintf("%s$%-18s (%s)  = %s", prefix, vs.def.Key, varType, ansi.Truncate(catalog.SafeText(curVal), 36, "…"))
+			row := fmt.Sprintf("%s$%-18s (%s)  = %s", prefix, catalog.SafeText(vs.def.Key), catalog.SafeText(varType), ansi.Truncate(catalog.SafeText(curVal), 36, "…"))
 			lines = append(lines, style.Render(row))
 		}
 	case varPickerSelectOpt:
 		cur := editable[v.varCursor]
-		lines = append(lines, theme.OverlayTitle.Render("$"+cur.def.Key)+"  "+theme.Dim.Render("("+cur.def.Type+")"))
+		lines = append(lines, theme.OverlayTitle.Render("$"+catalog.SafeText(cur.def.Key))+"  "+theme.Dim.Render("("+catalog.SafeText(cur.def.Type)+")"))
 		lines = append(lines, "")
 		if len(cur.options) == 0 {
 			lines = append(lines, theme.Dim.Render("∅ no options returned"))
@@ -426,7 +456,7 @@ func (v *dashboardView) renderVarPicker(width, bodyH int) string {
 		}
 	case varPickerEditText:
 		cur := editable[v.varCursor]
-		lines = append(lines, theme.OverlayTitle.Render("Edit $"+cur.def.Key))
+		lines = append(lines, theme.OverlayTitle.Render("Edit $"+catalog.SafeText(cur.def.Key)))
 		lines = append(lines, "")
 		lines = append(lines, "  "+theme.HeaderVal.Render(v.textBuf+"▌"))
 	}

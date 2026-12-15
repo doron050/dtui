@@ -118,6 +118,9 @@ func (v *queryView) Echo() string {
 	if v.current == "" {
 		return ""
 	}
+	if v.results.queryOptions != nil {
+		return v.ds.echoQueryWithOpts(v.current, *v.results.queryOptions)
+	}
 	if v.segmentsSet {
 		return v.ds.echoQueryWithSegments(v.current, v.segments)
 	}
@@ -125,15 +128,19 @@ func (v *queryView) Echo() string {
 }
 
 func (v *queryView) setQuerySegments(segments []exec.FilterSegmentRef) {
-	v.segments = append([]exec.FilterSegmentRef(nil), segments...)
+	v.setQueryOptions(queryOpts{segments: segments, segmentsSet: true})
+}
+
+func (v *queryView) setQueryOptions(opts queryOpts) {
+	v.segments = append([]exec.FilterSegmentRef(nil), opts.segments...)
 	for i := range v.segments {
-		v.segments[i].Variables = append([]exec.FilterSegmentVariable(nil), segments[i].Variables...)
+		v.segments[i].Variables = append([]exec.FilterSegmentVariable(nil), opts.segments[i].Variables...)
 		for j := range v.segments[i].Variables {
-			v.segments[i].Variables[j].Values = append([]string(nil), segments[i].Variables[j].Values...)
+			v.segments[i].Variables[j].Values = append([]string(nil), opts.segments[i].Variables[j].Values...)
 		}
 	}
-	v.segmentsSet = true
-	opts := queryOpts{segments: v.segments, segmentsSet: true}
+	opts.segments = v.segments
+	v.segmentsSet = opts.segmentsSet
 	v.results.queryOptions = &opts
 }
 

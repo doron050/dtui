@@ -13,6 +13,7 @@ import (
 )
 
 func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
+	pinSnapshotClock(t)
 	for _, viz := range []string{
 		"lineChart", "areaChart", "barChart", "bandChart", "categoricalBarChart",
 		"singleValue", "pieChart", "donutChart", "meterBar", "gauge", "topList",

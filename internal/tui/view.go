@@ -161,6 +161,8 @@ type queryMsg struct {
 	dql         string
 	segments    []exec.FilterSegmentRef
 	segmentsSet bool
+	opts        queryOpts
+	optsSet     bool
 }
 
 // inspectMsg opens the record inspector for a selected row.

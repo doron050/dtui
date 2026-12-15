@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Dynatrace/dtctl/pkg/output"
@@ -24,20 +22,11 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 		return []string{theme.Dim.Render("(empty markdown)")}
 	}
 	if st.mdCache == "" || st.mdWidth != width {
-		style := "light"
-		if lipgloss.HasDarkBackground() {
-			style = "dark"
-		}
-		r, err := glamour.NewTermRenderer(
-			glamour.WithStandardStyle(style),
-			glamour.WithWordWrap(width),
-		)
+		rendered, err := renderGlamourMarkdown(raw, width)
 		if err != nil {
 			st.mdCache = wrap(catalog.SafeText(raw), width)
-		} else if rendered, err := r.Render(raw); err == nil {
-			st.mdCache = strings.TrimSpace(rendered)
 		} else {
-			st.mdCache = wrap(catalog.SafeText(raw), width)
+			st.mdCache = strings.TrimSpace(rendered)
 		}
 		st.mdWidth = width
 	}
@@ -196,7 +185,7 @@ func tableColumnsForTile(records []map[string]any, vs catalog.DashboardVizSettin
 
 func dashboardTableNumericField(records []map[string]any, field string) bool {
 	for _, record := range records {
-		if _, ok := dashToFloat(record[field]); ok {
+		if _, ok := catalog.FloatValue(record[field]); ok {
 			return true
 		}
 		if values := dashFloatSeries(record[field]); len(values) > 0 {
@@ -226,7 +215,7 @@ func formatTableCell(val any, col string, vs catalog.DashboardVizSettings, isMD 
 		return "—"
 	}
 	if dashboardDurationField(col) {
-		if _, ok := dashToFloat(val); ok {
+		if _, ok := catalog.FloatValue(val); ok {
 			return catalog.FormatNs(val)
 		}
 	}
@@ -236,7 +225,7 @@ func formatTableCell(val any, col string, vs catalog.DashboardVizSettings, isMD 
 		}
 	}
 	if uo := findUnitOverride(vs.UnitsOverrides, col); uo != nil {
-		if f, ok := dashToFloat(val); ok {
+		if f, ok := catalog.FloatValue(val); ok {
 			return catalog.FormatDashboardNumber(f, uo)
 		}
 	}
@@ -260,7 +249,7 @@ func dashboardDurationField(field string) bool {
 
 func dashboardRecordValue(field string, value any) string {
 	if dashboardDurationField(field) {
-		if _, ok := dashToFloat(value); ok {
+		if _, ok := catalog.FloatValue(value); ok {
 			return catalog.SafeText(catalog.FormatNs(value))
 		}
 	}
@@ -276,8 +265,8 @@ func sortTableRecords(records []map[string]any, cfg *catalog.DashboardTableCfg) 
 	desc := strings.EqualFold(cfg.SortBy.Direction, "desc") || strings.EqualFold(cfg.SortBy.Direction, "descending")
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i][field], out[j][field]
-		if av, ok := dashToFloat(a); ok {
-			if bv, ok := dashToFloat(b); ok {
+		if av, ok := catalog.FloatValue(a); ok {
+			if bv, ok := catalog.FloatValue(b); ok {
 				if desc {
 					return av > bv
 				}

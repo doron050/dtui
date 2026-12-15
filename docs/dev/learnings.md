@@ -1435,6 +1435,16 @@ repo — the pattern is what generalizes.
   carry numeric arrays that may contain null gaps. `scalar:true` is not a
   valid timeseries parameter.
 
+**Relied on by:** `internal/tui/dashboard.go`,
+`internal/tui/dashboard_load.go`, `internal/tui/dashboard_render.go`,
+`internal/tui/dashboard_viz.go`, `internal/tui/dashboard_viz_single.go`,
+`internal/tui/dashboard_viz_timeseries.go`, `internal/tui/dashboard_viz_table.go`,
+`internal/tui/dashboard_viz_category.go`, `internal/tui/dashboard_viz_grid.go`,
+`internal/tui/dashboard_viz_map.go`, `internal/tui/catalog/dashboard_doc.go`,
+`internal/tui/catalog/dashboard_vars.go`,
+`internal/tui/catalog/dashboard_timeframe.go`, and
+`internal/tui/catalog/dashboard_format.go`.
+
 ---
 
 ## 2. TUI extension model — how to add a view

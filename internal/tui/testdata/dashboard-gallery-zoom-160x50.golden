@@ -47,4 +47,4 @@
 
 
  j/k scroll  ctrl+q DQL  c copy  o browser  esc back to grid  : views  t timeframe  S segments  r refresh  esc back  ? help  q quit
- ≡ dtctl query 'fetch synthetic.dashboard | filter tile == "single-plain"' -S segment-synthetic-dashboard
+ ≡ dtctl query 'fetch synthetic.dashboard | filter tile == "single-plain"' --default-timeframe-start '2026-07-08T12:00:00Z' --default-timeframe-end '2026-07-15…
