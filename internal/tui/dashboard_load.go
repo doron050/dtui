@@ -157,6 +157,40 @@ func dashboardExecSegments(refs []catalog.DashboardSegmentRef) []exec.FilterSegm
 	return out
 }
 
+func (v *dashboardView) variableQuerySegments() []exec.FilterSegmentRef {
+	return dashboardExecSegments(catalog.DashboardSegmentsForTile(
+		catalog.DashboardTile{},
+		v.doc.Settings,
+		dashboardCatalogSegments(v.ds.segments),
+	))
+}
+
+func dashboardVariableLoadFingerprint(tf catalog.Timeframe, segments []exec.FilterSegmentRef) string {
+	raw, _ := json.Marshal(struct {
+		Timeframe catalog.Timeframe       `json:"timeframe"`
+		Segments  []exec.FilterSegmentRef `json:"segments"`
+	}{
+		Timeframe: tf,
+		Segments:  segments,
+	})
+	return string(raw)
+}
+
+func (v *dashboardView) queryVariablesWithChangedFingerprint() map[string]bool {
+	dirty := make(map[string]bool)
+	fingerprint := dashboardVariableLoadFingerprint(v.tf, v.variableQuerySegments())
+	for _, vs := range v.vars {
+		if vs.def.Type != "query" || vs.pinnedDefault() {
+			continue
+		}
+		vs.queryFingerprint = fingerprint
+		if vs.loading || !vs.resolved || vs.loadedFingerprint != fingerprint {
+			dirty[vs.def.Key] = true
+		}
+	}
+	return dirty
+}
+
 func (v *dashboardView) buildTiles() {
 	rows := v.doc.LayoutRows()
 	v.tileSetGeneration++
@@ -219,6 +253,23 @@ func (v *dashboardView) initVariables() {
 func applyDefaultSelection(vs *dashVarState) {
 	def := vs.def
 	if def.IsMultiple() {
+		if vs.allSel {
+			vs.selected = append([]string(nil), vs.options...)
+			return
+		}
+		if len(vs.selected) > 0 {
+			selected := make([]string, 0, len(vs.selected))
+			for _, value := range vs.selected {
+				if variableOptionExists(vs.options, value) {
+					selected = append(selected, value)
+				}
+			}
+			if len(selected) > 0 {
+				vs.selected = selected
+				vs.allSel = len(vs.options) > 0 && len(selected) == len(vs.options)
+				return
+			}
+		}
 		if def.DefaultValue.IsWildcard() || len(def.DefaultValue) == 0 {
 			vs.selected = append([]string(nil), vs.options...)
 			vs.allSel = true
@@ -229,13 +280,27 @@ func applyDefaultSelection(vs *dashVarState) {
 		return
 	}
 	// Single-select.
+	if len(vs.selected) > 0 && variableOptionExists(vs.options, vs.selected[0]) {
+		return
+	}
 	if len(def.DefaultValue) > 0 && !def.DefaultValue.IsWildcard() {
 		vs.selected = []string{def.DefaultValue[0]}
 		return
 	}
 	if len(vs.options) > 0 {
 		vs.selected = []string{vs.options[0]}
+	} else {
+		vs.selected = nil
 	}
+}
+
+func variableOptionExists(options []string, value string) bool {
+	for _, option := range options {
+		if option == value {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *dashboardView) reloadVarsAndTiles() tea.Cmd {
@@ -249,6 +314,7 @@ func (v *dashboardView) reloadVarsAndTiles() tea.Cmd {
 			vs.resolved = false
 			vs.loading = false
 			vs.err = nil
+			vs.loadingFingerprint = ""
 		}
 	}
 	return v.dispatchPendingVarsOrTiles()
@@ -275,11 +341,14 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 	}
 	var cmds []tea.Cmd
 	start, end := catalog.TimeframeBounds(v.tf, v.generationTime())
+	segments := v.variableQuerySegments()
+	fingerprint := dashboardVariableLoadFingerprint(v.tf, segments)
 
 	for _, vs := range v.vars {
 		if vs.def.Type != "query" || vs.resolved || vs.pinnedDefault() || vs.loading {
 			continue
 		}
+		vs.queryFingerprint = fingerprint
 		if v.variableQueriesRun >= maxVariableQueriesPerGeneration {
 			vs.options = nil
 			vs.loading = false
@@ -306,6 +375,7 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 			continue
 		}
 		vs.loading = true
+		vs.loadingFingerprint = fingerprint
 		v.inFlight++
 		v.variableQueriesRun++
 		varMap := catalog.WithTimeframeVars(v.resolvedVarMap(), start, end)
@@ -314,6 +384,8 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 			maxRecords:     1000,
 			timeframeStart: start,
 			timeframeEnd:   end,
+			segments:       segments,
+			segmentsSet:    true,
 		}))
 	}
 	if tileCmd := v.startTileQueries(); tileCmd != nil {
@@ -458,8 +530,25 @@ func (v *dashboardView) scheduleVisibleTilesWithQueuePolicy(eligible map[int]boo
 }
 
 func (v *dashboardView) dispatchTiles() tea.Cmd {
-	if len(v.tileQueue) == 0 || v.inFlight >= maxConcurrentDashboardQueries ||
-		v.generationCtx == nil || v.generationCtx.Err() != nil {
+	if len(v.tileQueue) == 0 || v.generationCtx == nil || v.generationCtx.Err() != nil {
+		return nil
+	}
+	visible := make(map[int]bool)
+	for _, idx := range v.visibleTileIndices() {
+		visible[idx] = true
+	}
+	queue := make([]int, 0, len(v.tileQueue))
+	for _, idx := range v.tileQueue {
+		if visible[idx] {
+			queue = append(queue, idx)
+			continue
+		}
+		if idx >= 0 && idx < len(v.tiles) {
+			v.tiles[idx].queued = false
+		}
+	}
+	v.tileQueue = queue
+	if len(v.tileQueue) == 0 || v.inFlight >= maxConcurrentDashboardQueries {
 		return nil
 	}
 	var cmds []tea.Cmd
@@ -489,15 +578,23 @@ func (v *dashboardView) dispatchTiles() tea.Cmd {
 func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 	v.beginGeneration()
 	dirty := map[string]bool{changedKey: true}
+	for _, vs := range v.vars {
+		if vs.def.Type == "query" && !vs.pinnedDefault() && vs.loading {
+			vs.loading = false
+			vs.loadingFingerprint = ""
+		}
+	}
+	dirty = v.variableDirtyClosure(dirty)
+	v.resetDirtyQueryVariables(dirty)
+	v.invalidateTilesForDirtyVariables(dirty)
+	v.tileQueriesPrepared = false
+	return v.dispatchPendingVarsOrTiles()
+}
+
+func (v *dashboardView) variableDirtyClosure(dirty map[string]bool) map[string]bool {
 	known := make(map[string]bool, len(v.vars))
 	for _, vs := range v.vars {
 		known[vs.def.Key] = true
-		if vs.pinnedDefault() {
-			continue
-		}
-		if vs.loading {
-			vs.loading = false
-		}
 	}
 	for changed := true; changed; {
 		changed = false
@@ -508,14 +605,31 @@ func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 			for _, dep := range catalog.VariableDeps(vs.def.Input, known) {
 				if dirty[dep] {
 					dirty[vs.def.Key] = true
-					vs.resolved = false
-					vs.loading = false
-					vs.err = nil
 					changed = true
 					break
 				}
 			}
 		}
+	}
+	return dirty
+}
+
+func (v *dashboardView) resetDirtyQueryVariables(dirty map[string]bool) {
+	for _, vs := range v.vars {
+		if vs.def.Type != "query" || vs.pinnedDefault() || !dirty[vs.def.Key] {
+			continue
+		}
+		vs.resolved = false
+		vs.loading = false
+		vs.loadingFingerprint = ""
+		vs.err = nil
+	}
+}
+
+func (v *dashboardView) invalidateTilesForDirtyVariables(dirty map[string]bool) {
+	known := make(map[string]bool, len(v.vars))
+	for _, vs := range v.vars {
+		known[vs.def.Key] = true
 	}
 	for _, st := range v.tiles {
 		if st.entry.Tile.Type != "data" {
@@ -527,11 +641,12 @@ func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 				st.records = nil
 				st.err = nil
 				st.notices = 0
+				st.queryNotices = nil
+				st.loadedFingerprint = ""
+				st.loadingFingerprint = ""
 				v.invalidateTileRangeCache()
 				break
 			}
 		}
 	}
-	v.tileQueriesPrepared = false
-	return v.dispatchPendingVarsOrTiles()
 }

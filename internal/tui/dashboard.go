@@ -25,15 +25,18 @@ type dashTileOwner struct {
 }
 
 type dashVarState struct {
-	def            catalog.DashboardVariable
-	options        []string
-	selected       []string
-	allSel         bool
-	resolved       bool
-	loading        bool
-	err            error
-	cycle          bool
-	budgetFallback bool
+	def                catalog.DashboardVariable
+	options            []string
+	selected           []string
+	allSel             bool
+	queryFingerprint   string
+	loadingFingerprint string
+	loadedFingerprint  string
+	resolved           bool
+	loading            bool
+	err                error
+	cycle              bool
+	budgetFallback     bool
 }
 
 func (vs *dashVarState) pinnedDefault() bool {
@@ -154,6 +157,8 @@ func (v *dashboardView) Refresh() tea.Cmd {
 	if len(refreshable) == 0 {
 		refreshable = nil
 	}
+	dirtyVariables := v.queryVariablesWithChangedFingerprint()
+	dirtyVariables = v.variableDirtyClosure(dirtyVariables)
 	v.beginGeneration()
 	hasPendingVariable := false
 	for _, vs := range v.vars {
@@ -161,7 +166,12 @@ func (v *dashboardView) Refresh() tea.Cmd {
 			vs.loading = false
 			vs.resolved = false
 			vs.err = nil
+			vs.loadingFingerprint = ""
 		}
+	}
+	v.resetDirtyQueryVariables(dirtyVariables)
+	v.invalidateTilesForDirtyVariables(dirtyVariables)
+	for _, vs := range v.vars {
 		if vs.def.Type == "query" && !vs.pinnedDefault() && !vs.resolved {
 			hasPendingVariable = true
 		}
@@ -400,6 +410,8 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 		vs.loading = false
 		vs.resolved = true
 		vs.err = msg.err
+		vs.loadedFingerprint = vs.loadingFingerprint
+		vs.loadingFingerprint = ""
 		if msg.err == nil {
 			vs.options = catalog.ExtractVariableOptions(msg.records)
 			applyDefaultSelection(vs)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
@@ -15,6 +16,314 @@ import (
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
+
+func TestDashboardVariablePickerBoundaryStates(t *testing.T) {
+	newView := func(vars ...*dashVarState) *dashboardView {
+		byKey := make(map[string]*dashVarState, len(vars))
+		for _, vs := range vars {
+			byKey[vs.def.Key] = vs
+		}
+		view := &dashboardView{
+			ds:       &dataSource{},
+			doc:      &catalog.DashboardDoc{},
+			vars:     vars,
+			varByKey: byKey,
+			varMode:  varPickerSelectOpt,
+		}
+		t.Cleanup(func() {
+			if view.generationCancel != nil {
+				view.generationCancel()
+			}
+			if view.viewCancel != nil {
+				view.viewCancel()
+			}
+		})
+		return view
+	}
+
+	multiple := true
+	emptyMulti := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "multi", Type: "csv", Multiple: &multiple},
+		resolved: true,
+	}
+	multiView := newView(emptyMulti)
+	multiView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if emptyMulti.allSel || len(emptyMulti.selected) != 0 {
+		t.Errorf("empty multi-select became all-selected: %+v", emptyMulti)
+	}
+
+	emptySingle := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "single", Type: "csv"},
+		resolved: true,
+	}
+	singleView := newView(emptySingle)
+	singleView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(emptySingle.selected) != 0 {
+		t.Errorf("empty single-select acquired a value: %v", emptySingle.selected)
+	}
+
+	text := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "text", Type: "text"},
+		selected: []string{"é"},
+		resolved: true,
+	}
+	textView := newView(text)
+	textView.varMode = varPickerEditText
+	textView.openVarEditor(text)
+	textView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	if textView.textBuf != "" {
+		t.Fatalf("backspace did not remove the final Unicode character: %q", textView.textBuf)
+	}
+	textView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	emptyText := &dashVarState{def: catalog.DashboardVariable{Key: "empty", Type: "text"}}
+	emptyTextView := newView(emptyText)
+	emptyTextView.openVarEditor(emptyText)
+	if emptyTextView.textBuf != "" {
+		t.Errorf("opening an empty text variable produced %q", emptyTextView.textBuf)
+	}
+
+	options := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "options", Type: "csv", Multiple: &multiple},
+		options:  []string{"alpha", "beta"},
+		selected: []string{"alpha"},
+		resolved: true,
+	}
+	optionsView := newView(options)
+	optionsView.openVarEditor(options)
+	optionsView.optCursor = 1
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	if optionsView.optCursor != 1 {
+		t.Errorf("option cursor moved past the last option: %d", optionsView.optCursor)
+	}
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	if optionsView.optCursor != 0 {
+		t.Errorf("option cursor did not move to the first option: %d", optionsView.optCursor)
+	}
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	if optionsView.optCursor != 0 {
+		t.Errorf("option cursor moved before the first option: %d", optionsView.optCursor)
+	}
+	optionsView.optCursor = len(options.options)
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeySpace})
+	if optionsView.optChecked["beta"] || optionsView.optChecked[""] {
+		t.Errorf("out-of-range option cursor changed the selection: %v", optionsView.optChecked)
+	}
+	optionsView.optCursor = 0
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeySpace})
+	if optionsView.optChecked["alpha"] {
+		t.Error("space did not toggle the first selected option off")
+	}
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeySpace})
+	if !optionsView.optChecked["alpha"] {
+		t.Error("space did not toggle the first option back on")
+	}
+	optionsView.optCursor = -1
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeySpace})
+	if optionsView.optChecked["alpha"] != true {
+		t.Errorf("negative option cursor changed the selection: %v", optionsView.optChecked)
+	}
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if optionsView.varMode != varPickerOff {
+		t.Errorf("escape from the only variable did not close the picker: %v", optionsView.varMode)
+	}
+	optionsView.openVarEditor(options)
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	optionsView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if !options.allSel || !slices.Equal(options.selected, []string{"alpha", "beta"}) {
+		t.Errorf("select all did not retain every option: all=%t selected=%v", options.allSel, options.selected)
+	}
+	partial := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "partial", Type: "csv", Multiple: &multiple},
+		options:  []string{"alpha", "beta"},
+		selected: []string{"alpha"},
+		resolved: true,
+	}
+	partialView := newView(partial)
+	partialView.openVarEditor(partial)
+	partialView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if partial.allSel || !slices.Equal(partial.selected, []string{"alpha"}) {
+		t.Errorf("partial multi-select state = all:%t selected:%v", partial.allSel, partial.selected)
+	}
+	singleOption := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "one", Type: "csv"},
+		options:  []string{"alpha"},
+		resolved: true,
+	}
+	singleOptionView := newView(singleOption)
+	singleOptionView.openVarEditor(singleOption)
+	singleOptionView.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if !slices.Equal(singleOption.selected, []string{"alpha"}) {
+		t.Errorf("single select at cursor zero chose %v, want [alpha]", singleOption.selected)
+	}
+
+	hidden := false
+	visible := &dashVarState{def: catalog.DashboardVariable{Key: "hidden", Type: "csv", Visible: &hidden}}
+	hintsView := newView(visible)
+	hintsView.varMode = varPickerOff
+	for _, hint := range hintsView.Hints() {
+		if hint.Key == "v" {
+			t.Fatalf("hidden variable added a variable-picker hint: %+v", hintsView.Hints())
+		}
+	}
+	visible.def.Visible = nil
+	found := false
+	for _, hint := range hintsView.Hints() {
+		found = found || hint.Key == "v"
+	}
+	if !found {
+		t.Errorf("visible editable variable did not add a picker hint: %+v", hintsView.Hints())
+	}
+	second := &dashVarState{def: catalog.DashboardVariable{Key: "other", Type: "csv"}}
+	multiPicker := newView(options, second)
+	multiPicker.openVarEditor(options)
+	multiPicker.handleVarPickerKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if multiPicker.varMode != varPickerSelectVar {
+		t.Errorf("escape from one of several variables returned to mode %v", multiPicker.varMode)
+	}
+
+	tile := &tileRenderState{}
+	focusView := &dashboardView{tiles: []*tileRenderState{tile}, focus: 0}
+	if focusView.focusedTile() != tile {
+		t.Fatal("focusedTile did not return the focused tile")
+	}
+	for _, focus := range []int{-1, 1} {
+		focusView.focus = focus
+		if focusView.focusedTile() != nil {
+			t.Errorf("focusedTile(%d) should be nil", focus)
+		}
+	}
+}
+
+func TestDashboardDataMessagesKeepBoundsAndCounters(t *testing.T) {
+	newView := func() *dashboardView {
+		view := newDashboardView(&dataSource{}, "synthetic", "Original", nil, catalog.DefaultTimeframe)
+		view.seq = 1
+		t.Cleanup(func() {
+			if view.generationCancel != nil {
+				view.generationCancel()
+			}
+			if view.viewCancel != nil {
+				view.viewCancel()
+			}
+		})
+		return view
+	}
+
+	t.Run("document name", func(t *testing.T) {
+		for _, tc := range []struct {
+			recordName string
+			wantName   string
+		}{
+			{recordName: "", wantName: "Original"},
+			{recordName: "Loaded name", wantName: "Loaded name"},
+		} {
+			view := newView()
+			view.handleData(dataMsg{
+				seq:   view.seq,
+				owner: dashDocOwner{v: view},
+				records: []map[string]any{{
+					"name":    tc.recordName,
+					"content": `{"version":21,"tiles":{},"layouts":{}}`,
+				}},
+			})
+			if view.name != tc.wantName {
+				t.Errorf("record name %q produced dashboard name %q, want %q",
+					tc.recordName, view.name, tc.wantName)
+			}
+		}
+	})
+
+	t.Run("variable result cannot decrement an empty counter", func(t *testing.T) {
+		view := newView()
+		view.doc = &catalog.DashboardDoc{}
+		vs := &dashVarState{
+			def:                catalog.DashboardVariable{Key: "query", Type: "query"},
+			loading:            true,
+			loadingFingerprint: "fingerprint",
+		}
+		view.vars = []*dashVarState{vs}
+		view.varByKey = map[string]*dashVarState{"query": vs}
+		view.handleData(dataMsg{
+			seq:   view.seq,
+			owner: dashVarOwner{v: view, key: "query"},
+		})
+		if view.inFlight != 0 || vs.loading || !vs.resolved {
+			t.Errorf("variable completion left inFlight=%d loading=%t resolved=%t",
+				view.inFlight, vs.loading, vs.resolved)
+		}
+	})
+
+	t.Run("tile result cannot decrement an empty counter", func(t *testing.T) {
+		view := newView()
+		view.doc = &catalog.DashboardDoc{}
+		view.tiles = []*tileRenderState{{
+			entry: catalog.DashboardTileEntry{
+				Tile: catalog.DashboardTile{Type: "markdown"},
+			},
+		}}
+		view.tileQueriesPrepared = true
+		view.handleData(dataMsg{
+			seq:   view.seq,
+			owner: dashTileOwner{v: view, idx: 0},
+		})
+		if view.inFlight != 0 || !view.tiles[0].hasLoaded {
+			t.Errorf("tile completion left inFlight=%d loaded=%t",
+				view.inFlight, view.tiles[0].hasLoaded)
+		}
+	})
+
+	t.Run("tile index at length is ignored", func(t *testing.T) {
+		view := newView()
+		st := &tileRenderState{
+			loading: true,
+			records: []map[string]any{{"value": "old"}},
+		}
+		view.tiles = []*tileRenderState{st}
+		view.inFlight = 3
+		view.handleData(dataMsg{
+			seq:   view.seq,
+			owner: dashTileOwner{v: view, idx: len(view.tiles)},
+			records: []map[string]any{{
+				"value": "unexpected",
+			}},
+		})
+		if !st.loading || st.hasLoaded || view.inFlight != 3 ||
+			catalog.Str(st.records[0], "value") != "old" {
+			t.Errorf("out-of-range tile result changed state: tile=%+v inFlight=%d", st, view.inFlight)
+		}
+	})
+}
+
+func TestDashboardGridPageMovementKeepsTheNearestColumn(t *testing.T) {
+	view := &dashboardView{
+		height: 10,
+		tiles: []*tileRenderState{
+			{entry: catalog.DashboardTileEntry{Layout: catalog.DashboardLayout{X: 5}}},
+			{entry: catalog.DashboardTileEntry{Layout: catalog.DashboardLayout{X: 12}}},
+			{entry: catalog.DashboardTileEntry{Layout: catalog.DashboardLayout{X: 3}}},
+			{entry: catalog.DashboardTileEntry{Layout: catalog.DashboardLayout{X: 7}}},
+		},
+		rowIndices: [][]int{{0, 1}, {2, 3}},
+	}
+	view.moveGridPage(1)
+	if view.focus != 2 {
+		t.Fatalf("page-down chose tile %d, want first tile at the tied nearest column", view.focus)
+	}
+	view.moveGridPage(1)
+	if view.focus != 2 {
+		t.Errorf("page-down past the final row moved focus to %d", view.focus)
+	}
+	view.focus = -1
+	view.moveGridPage(-1)
+	if view.focus != -1 {
+		t.Errorf("page movement changed invalid focus to %d", view.focus)
+	}
+	view.focus = 0
+	view.moveGridPage(0)
+	if view.focus != 0 {
+		t.Errorf("zero-direction page movement changed focus to %d", view.focus)
+	}
+}
 
 func dashboardMutationGraphBits(lines []string) [][]uint8 {
 	graph := make([][]uint8, len(lines))

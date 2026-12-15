@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"encoding/json"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -83,6 +85,80 @@ func TestDashboardDocumentVersionSupportIsExplicitAndBestEffort(t *testing.T) {
 	}
 }
 
+func TestDashboardTableSortVariantsAndLayoutBoundaries(t *testing.T) {
+	var table DashboardTableCfg
+	if err := json.Unmarshal([]byte(`{"sortBy":[
+		{"field":"service","direction":"desc"},
+		{"field":"time","direction":"asc"}
+	]}`), &table); err != nil {
+		t.Fatalf("unmarshal legacy sort array: %v", err)
+	}
+	if table.SortBy.Field != "service" || table.SortBy.Direction != "desc" {
+		t.Fatalf("legacy sort array selected %+v, want its first entry", table.SortBy)
+	}
+	if err := json.Unmarshal([]byte(`{"sortBy":{"column":"time","order":"asc"}}`), &table); err != nil {
+		t.Fatalf("unmarshal sort aliases: %v", err)
+	}
+	if table.SortBy.Field != "time" || table.SortBy.Direction != "asc" {
+		t.Fatalf("sort aliases parsed as %+v, want time/asc", table.SortBy)
+	}
+	var emptySort DashboardTableCfg
+	if err := json.Unmarshal([]byte(`{"sortBy":[]}`), &emptySort); err != nil {
+		t.Fatalf("unmarshal empty sort array: %v", err)
+	}
+	if emptySort.SortBy.Field != "" || emptySort.SortBy.Direction != "" {
+		t.Fatalf("empty sort array produced %+v, want an unset sort", emptySort.SortBy)
+	}
+
+	doc := DashboardDoc{
+		Tiles: map[string]DashboardTile{
+			"1": {}, "2": {}, "3": {}, "4": {}, "5": {}, "6": {}, "10": {}, "11": {}, "12": {},
+		},
+		Layouts: map[string]DashboardLayout{
+			"1":  {X: 0, Y: 0, W: 12, H: 1},
+			"2":  {X: 6, Y: 0, W: 12, H: 1},
+			"3":  {X: 18, Y: 0, W: 6, H: 1},
+			"4":  {X: 24, Y: 0, W: 1, H: 1},
+			"5":  {X: 0, Y: 1, W: 0, H: 1},
+			"6":  {X: 0, Y: 2, W: 12, H: 1},
+			"10": {X: 0, Y: 2, W: 12, H: 1},
+			"11": {X: 12, Y: 2, W: 12, H: 1},
+		},
+	}
+	ordered := doc.OrderedTiles()
+	if got := []string{ordered[5].ID, ordered[6].ID}; !slices.Equal(got, []string{"6", "10"}) {
+		t.Fatalf("equal-position numeric tile IDs ordered as %v, want [6 10]", got)
+	}
+	if ordered[4].Layout.W != DashboardGridCols {
+		t.Fatalf("nonpositive tile width = %d, want %d", ordered[4].Layout.W, DashboardGridCols)
+	}
+	rows := doc.LayoutRows()
+	wantRows := [][]string{
+		{"1"},
+		{"2", "3"},
+		{"4"},
+		{"5"},
+		{"6"},
+		{"10", "11"},
+		{"12"},
+	}
+	if len(rows) != len(wantRows) {
+		t.Fatalf("layout rows = %d, want %d: %+v", len(rows), len(wantRows), rows)
+	}
+	for i, row := range rows {
+		got := make([]string, len(row))
+		for j, entry := range row {
+			got[j] = entry.ID
+		}
+		if !slices.Equal(got, wantRows[i]) {
+			t.Errorf("layout row %d = %v, want %v", i, got, wantRows[i])
+		}
+	}
+	if got := rows[len(rows)-1][0].Layout.Y; got != math.MaxInt32 {
+		t.Errorf("missing layout Y = %d, want MaxInt32", got)
+	}
+}
+
 func TestDashboardWildcardRequiresExactToken(t *testing.T) {
 	if !(DashboardValue{DashboardWildcardToken}).IsWildcard() {
 		t.Fatal("Dynatrace wildcard token should be recognized")
@@ -103,6 +179,24 @@ func TestSortVariablesByDeps(t *testing.T) {
 	// Frontend must come before Page.
 	if slices.Index(keys, "Frontend") > slices.Index(keys, "Page") {
 		t.Errorf("expected Frontend before Page, got %v", keys)
+	}
+}
+
+func TestSortVariablesByDepsKeepsReadyOrderUntilAllDependenciesResolve(t *testing.T) {
+	vars := []DashboardVariable{
+		{Key: "Child", Type: "query", Input: "fetch spans | filter name == $First and name == $Second"},
+		{Key: "Unrelated", Type: "text"},
+		{Key: "Second", Type: "query", Input: "fetch spans"},
+		{Key: "First", Type: "query", Input: "fetch spans"},
+	}
+	sorted := SortVariablesByDeps(vars)
+	got := make([]string, len(sorted))
+	for i, variable := range sorted {
+		got[i] = variable.Key
+	}
+	want := []string{"Unrelated", "Second", "First", "Child"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("variable order = %v, want stable topological order %v", got, want)
 	}
 }
 

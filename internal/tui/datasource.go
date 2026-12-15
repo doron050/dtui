@@ -31,6 +31,8 @@ type dataSource struct {
 	runFn func(dql string) ([]map[string]any, error)
 	// runContextFn is the cancellable query seam used by dashboard tests.
 	runContextFn func(context.Context, string) ([]map[string]any, error)
+	// runOptionsFn exposes the effective execution options to dashboard tests.
+	runOptionsFn func(context.Context, string, exec.DQLExecuteOptions) ([]map[string]any, error)
 
 	// dict caches the semantic dictionary's field definitions for the whole
 	// session (fetched once, on the first inspector). Reads and writes both
@@ -377,6 +379,10 @@ func (d *dataSource) runWithOpts(owner any, seq int, dql string, qopts queryOpts
 func (d *dataSource) runWithOptsContext(ctx context.Context, owner any, seq int, dql string, qopts queryOpts) tea.Cmd {
 	return func() tea.Msg {
 		start := time.Now()
+		if d.runOptionsFn != nil {
+			records, err := d.runOptionsFn(ctx, dql, d.queryExecutionOptions(qopts))
+			return dataMsg{owner: owner, seq: seq, dql: dql, elapsed: time.Since(start), records: records, err: err}
+		}
 		if d.runContextFn != nil {
 			records, err := d.runContextFn(ctx, dql)
 			return dataMsg{owner: owner, seq: seq, dql: dql, elapsed: time.Since(start), records: records, err: err}

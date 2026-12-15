@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -110,12 +111,9 @@ func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 	for _, query := range queries {
 		got[dashboardQuerySlug(query)] = true
 	}
-	if len(got) != len(want) {
-		t.Fatalf("initial tile query set has %d tiles, want %d: got %v, want %v", len(got), len(want), got, want)
-	}
-	for slug := range want {
-		if !got[slug] {
-			t.Errorf("visible/lookahead tile %q was not queried", slug)
+	for slug := range got {
+		if !want[slug] {
+			t.Errorf("tile outside the initial visible/lookahead range %q was queried", slug)
 		}
 	}
 	if len(got) >= 42 {
@@ -165,6 +163,145 @@ func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 	for slug := range wantRefresh {
 		if !gotRefresh[slug] {
 			t.Errorf("refresh did not re-query in-range loaded tile %q", slug)
+		}
+	}
+}
+
+func TestDashboardDispatchDropsTilesPushedPastLookahead(t *testing.T) {
+	var queries []string
+	v := newDashboardView(&dataSource{
+		runFn: func(dql string) ([]map[string]any, error) {
+			queries = append(queries, dql)
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-lookahead-growth", "Lookahead growth", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 6)
+	table := v.doc.Tiles["1"]
+	table.Visualization = "table"
+	v.doc.Tiles["1"] = table
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 80, height: 13})
+	v.beginGeneration()
+
+	_ = v.startTileQueries()
+	if !v.tiles[5].queued {
+		t.Fatalf("tile 5 was not queued in the initial viewport/lookahead: %+v", v.tiles[5])
+	}
+	if v.inFlight != maxConcurrentDashboardQueries {
+		t.Fatalf("initial in-flight queries = %d, want %d", v.inFlight, maxConcurrentDashboardQueries)
+	}
+
+	rows := make([]map[string]any, 10)
+	for i := range rows {
+		rows[i] = map[string]any{"name": fmt.Sprintf("row-%d", i), "value": fmt.Sprint(i)}
+	}
+	cmd := v.handleData(dataMsg{
+		owner:   dashTileOwner{v: v, idx: 0},
+		seq:     v.seq,
+		records: rows,
+	})
+	if v.tiles[5].loading {
+		t.Fatal("tile 5 started after the table result pushed it out of lookahead")
+	}
+	if v.tiles[5].queued {
+		t.Fatal("tile 5 remained queued after leaving lookahead")
+	}
+	driveCmd(v, cmd)
+	for _, query := range queries {
+		if strings.Contains(query, `tile == "tile-06"`) {
+			t.Fatalf("tile 5 query started after it left lookahead: %q", query)
+		}
+	}
+}
+
+func TestDashboardUpdateDoesNotRestartLiveGeneration(t *testing.T) {
+	var queries []string
+	v := newDashboardView(&dataSource{
+		runFn: func(dql string) ([]map[string]any, error) {
+			queries = append(queries, dql)
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-live-generation", "Live generation", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 1)
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 80, height: 24})
+	v.beginGeneration()
+	initial := v.dispatchPendingVarsOrTiles()
+	if initial == nil || v.inFlight != 1 || !v.tiles[0].loading {
+		t.Fatalf("initial query did not start: cmd=%v inFlight=%d loading=%v", initial != nil, v.inFlight, v.tiles[0].loading)
+	}
+
+	seq := v.seq
+	for i := 0; i < 5; i++ {
+		if cmd := v.Update(bodySizeMsg{width: 80, height: 24}); cmd != nil {
+			t.Fatalf("live generation update %d returned a new query command", i)
+		}
+		if v.seq != seq {
+			t.Fatalf("live generation update %d changed seq from %d to %d", i, seq, v.seq)
+		}
+		if v.inFlight != 1 || !v.tiles[0].loading {
+			t.Fatalf("live generation update %d changed in-flight state: inFlight=%d loading=%v", i, v.inFlight, v.tiles[0].loading)
+		}
+	}
+	if len(queries) != 0 {
+		t.Fatalf("live generation updates dispatched queries: %v", queries)
+	}
+}
+
+func loadedDashboardTileForMutationTest(t *testing.T) (*dashboardView, *int) {
+	t.Helper()
+	queryCount := 0
+	v := newDashboardView(&dataSource{
+		runFn: func(dql string) ([]map[string]any, error) {
+			queryCount++
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-loaded-tile", "Loaded tile", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 1)
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 80, height: 24})
+	v.beginGeneration()
+	driveCmd(v, v.dispatchPendingVarsOrTiles())
+	if queryCount != 1 || !v.tiles[0].hasLoaded {
+		t.Fatalf("fixture did not load its tile: queries=%d state=%+v", queryCount, v.tiles[0])
+	}
+	return v, &queryCount
+}
+
+func TestDashboardPrepareTileQueriesPreservesUnchangedLoadedTile(t *testing.T) {
+	v, queryCount := loadedDashboardTileForMutationTest(t)
+	st := v.tiles[0]
+	fingerprint := st.loadedFingerprint
+	v.prepareTileQueries()
+	if !st.hasLoaded || st.loadedFingerprint != fingerprint {
+		t.Fatalf("unchanged prepare cleared loaded tile: hasLoaded=%v fingerprint=%q want %q", st.hasLoaded, st.loadedFingerprint, fingerprint)
+	}
+	if len(st.records) != 1 || st.records[0]["count"] != "1" {
+		t.Fatalf("unchanged prepare cleared records: %v", st.records)
+	}
+	if *queryCount != 1 {
+		t.Fatalf("unchanged prepare dispatched %d queries, want 1 total", *queryCount)
+	}
+}
+
+func TestDashboardLoadedTilesDoNotRedispatchOnUpdates(t *testing.T) {
+	v, queryCount := loadedDashboardTileForMutationTest(t)
+	seq := v.seq
+	for i := 0; i < 4; i++ {
+		if cmd := v.Update(bodySizeMsg{width: 80, height: 24}); cmd != nil {
+			t.Fatalf("loaded tile update %d returned a query command", i)
+		}
+		if v.seq != seq {
+			t.Fatalf("loaded tile update %d changed seq from %d to %d", i, seq, v.seq)
+		}
+		if *queryCount != 1 {
+			t.Fatalf("loaded tile update %d dispatched %d queries, want 1 total", i, *queryCount)
+		}
+		if !v.tiles[0].hasLoaded {
+			t.Fatalf("loaded tile update %d cleared the tile's loaded state", i)
 		}
 	}
 }
@@ -307,6 +444,260 @@ func TestDashboardVariableEditRequeriesOnlyDependents(t *testing.T) {
 	}
 	if !v.tiles[0].hasLoaded || !v.tiles[1].hasLoaded || !v.tiles[2].hasLoaded {
 		t.Fatal("loaded tiles were not available after dependent re-query")
+	}
+}
+
+func TestDashboardRefreshUsesSegmentAwareVariableFingerprints(t *testing.T) {
+	previousNow := catalog.Now
+	now := time.Date(2026, time.December, 14, 12, 0, 0, 0, time.UTC)
+	catalog.Now = func() time.Time { return now }
+	t.Cleanup(func() { catalog.Now = previousNow })
+
+	optionsByRun := [][]map[string]any{
+		{{"option": "old-value"}},
+		{{"option": "new-value"}},
+		{{"option": "new-value"}, {"option": "other-value"}},
+		{{"option": "new-value"}, {"option": "other-value"}},
+	}
+	var variableOptions []exec.DQLExecuteOptions
+	v := newDashboardView(&dataSource{
+		segments: []exec.FilterSegmentRef{{
+			ID: "global-segment",
+			Variables: []exec.FilterSegmentVariable{
+				{Name: "environment", Values: []string{"old"}},
+			},
+		}},
+		runOptionsFn: func(_ context.Context, dql string, opts exec.DQLExecuteOptions) ([]map[string]any, error) {
+			if strings.Contains(dql, "fields option") {
+				variableOptions = append(variableOptions, opts)
+				idx := len(variableOptions) - 1
+				return optionsByRun[idx], nil
+			}
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}, "dashboard-synthetic-segment-options", "Segment options", nil, catalog.DefaultTimeframe)
+	v.doc = &catalog.DashboardDoc{
+		Settings: catalog.DashboardSettings{
+			DefaultSegments: catalog.DashboardSegmentsConfig{
+				Enabled: true,
+				Value: []catalog.DashboardSegmentRef{{
+					ID: "dashboard-default-segment",
+					Variables: []catalog.DashboardSegmentVariable{
+						{Name: "zone", Values: []string{"north"}},
+					},
+				}},
+			},
+		},
+		Variables: []catalog.DashboardVariable{{
+			Key:   "Scope",
+			Type:  "query",
+			Input: "fetch spans | fields option",
+		}},
+		Tiles: map[string]catalog.DashboardTile{
+			"1": {Type: "data", Title: "Scoped", Query: "fetch spans | filter scope == $Scope | fields count", Visualization: "singleValue"},
+		},
+		Layouts: map[string]catalog.DashboardLayout{"1": {X: 0, Y: 0, W: 24, H: 1}},
+	}
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 120, height: 36})
+	v.beginGeneration()
+	driveCmd(v, v.dispatchPendingVarsOrTiles())
+
+	assertVariableSegments := func(index int, want []exec.FilterSegmentRef) {
+		t.Helper()
+		if index >= len(variableOptions) {
+			t.Errorf("variable query options recorded %d times, need index %d", len(variableOptions), index)
+			return
+		}
+		if got := variableOptions[index].Segments; !reflect.DeepEqual(got, want) {
+			t.Errorf("variable query segment options = %+v, want %+v", got, want)
+		}
+	}
+	segments := func(globalID, environment string) []exec.FilterSegmentRef {
+		return []exec.FilterSegmentRef{
+			{
+				ID: globalID,
+				Variables: []exec.FilterSegmentVariable{
+					{Name: "environment", Values: []string{environment}},
+				},
+			},
+			{
+				ID: "dashboard-default-segment",
+				Variables: []exec.FilterSegmentVariable{
+					{Name: "zone", Values: []string{"north"}},
+				},
+			},
+		}
+	}
+	assertVariableSegments(0, segments("global-segment", "old"))
+	if got := v.varByKey["Scope"].selected; !reflect.DeepEqual(got, []string{"old-value"}) {
+		t.Errorf("initial query-variable selection = %v, want old-value", got)
+	}
+
+	v.ds.segments = []exec.FilterSegmentRef{{
+		ID: "global-segment",
+		Variables: []exec.FilterSegmentVariable{
+			{Name: "environment", Values: []string{"new"}},
+		},
+	}}
+	driveCmd(v, v.Refresh())
+	if len(variableOptions) != 2 {
+		t.Errorf("segment binding change ran %d variable queries, want 2 total", len(variableOptions))
+	}
+	assertVariableSegments(1, segments("global-segment", "new"))
+	if got := v.varByKey["Scope"].selected; !reflect.DeepEqual(got, []string{"new-value"}) {
+		t.Errorf("selection after segment change = %v, want new-value", got)
+	}
+
+	v.ds.segments = []exec.FilterSegmentRef{{
+		ID: "global-segment-next",
+		Variables: []exec.FilterSegmentVariable{
+			{Name: "environment", Values: []string{"next"}},
+		},
+	}}
+	driveCmd(v, v.Refresh())
+	if len(variableOptions) != 3 {
+		t.Errorf("segment ID change ran %d variable queries, want 3 total", len(variableOptions))
+	}
+	assertVariableSegments(2, segments("global-segment-next", "next"))
+	if got := v.varByKey["Scope"].selected; !reflect.DeepEqual(got, []string{"new-value"}) {
+		t.Errorf("refresh discarded a selection still in the options: %v", got)
+	}
+
+	now = now.Add(time.Second)
+	before := len(variableOptions)
+	driveCmd(v, v.Refresh())
+	if got := len(variableOptions); got != before {
+		t.Errorf("plain refresh re-ran a resolved query variable: count %d -> %d", before, got)
+	}
+
+	v.tf = catalog.Timeframe{Label: "3h", Dur: 3 * time.Hour}
+	driveCmd(v, v.Refresh())
+	if len(variableOptions) != before+1 {
+		t.Errorf("timeframe definition change ran %d variable queries, want %d", len(variableOptions), before+1)
+	}
+}
+
+func TestDashboardVariableEditRequeriesTransitiveDependents(t *testing.T) {
+	var queries []string
+	v := newDashboardView(&dataSource{
+		runFn: func(dql string) ([]map[string]any, error) {
+			queries = append(queries, dql)
+			switch {
+			case strings.Contains(dql, "first_option"):
+				return []map[string]any{{"first_option": "first-value"}}, nil
+			case strings.Contains(dql, "second_option"):
+				return []map[string]any{{"second_option": "second-value"}}, nil
+			case strings.Contains(dql, "independent_option"):
+				return []map[string]any{{"independent_option": "independent-value"}}, nil
+			default:
+				return []map[string]any{{"count": "1"}}, nil
+			}
+		},
+	}, "dashboard-synthetic-variable-closure", "Variable closure", nil, catalog.DefaultTimeframe)
+	v.doc = &catalog.DashboardDoc{
+		Variables: []catalog.DashboardVariable{
+			{Key: "Base", Type: "text", DefaultValue: catalog.DashboardValue{"alpha"}},
+			{Key: "First", Type: "query", Input: `fetch spans | filter region == $Base | fields first_option`},
+			{Key: "Second", Type: "query", Input: `fetch spans | filter first == $First | fields second_option`},
+			{Key: "Independent", Type: "query", Input: `fetch spans | fields independent_option`},
+		},
+		Tiles: map[string]catalog.DashboardTile{
+			"1": {Type: "data", Title: "Dependent", Query: `fetch spans | filter second == $Second | fields tile_dependent`, Visualization: "singleValue"},
+			"2": {Type: "data", Title: "Independent", Query: `fetch spans | filter independent == $Independent | fields tile_independent`, Visualization: "singleValue"},
+		},
+		Layouts: map[string]catalog.DashboardLayout{
+			"1": {X: 0, Y: 0, W: 12, H: 1},
+			"2": {X: 12, Y: 0, W: 12, H: 1},
+		},
+	}
+	v.buildTiles()
+	v.initVariables()
+	v.Update(bodySizeMsg{width: 120, height: 36})
+	v.beginGeneration()
+	driveCmd(v, v.dispatchPendingVarsOrTiles())
+
+	before := len(queries)
+	v.varByKey["Base"].selected = []string{"beta"}
+	driveCmd(v, v.recomputeAfterVarChange("Base"))
+	updated := queries[before:]
+	for _, needle := range []string{"region == \"beta\"", "first_option", "second_option", "tile_dependent"} {
+		if !strings.Contains(strings.Join(updated, "\n"), needle) {
+			t.Errorf("transitive dependent work omitted %q: %v", needle, updated)
+		}
+	}
+	for _, needle := range []string{"independent_option", "tile_independent"} {
+		if strings.Contains(strings.Join(updated, "\n"), needle) {
+			t.Errorf("independent query was reissued for %q: %v", needle, updated)
+		}
+	}
+	if len(updated) != 3 {
+		t.Errorf("variable edit issued %d queries, want 3 transitive dependent queries: %v", len(updated), updated)
+	}
+}
+
+func TestDashboardApplyDefaultSelectionKeepsAvailableChoice(t *testing.T) {
+	vs := &dashVarState{
+		def: catalog.DashboardVariable{
+			Key: "Choice", Type: "query", DefaultValue: catalog.DashboardValue{"fallback"},
+		},
+		options:  []string{"old-value", "fallback"},
+		selected: []string{"old-value"},
+	}
+	applyDefaultSelection(vs)
+	if !reflect.DeepEqual(vs.selected, []string{"old-value"}) {
+		t.Fatalf("selection = %v, want the still-available old-value", vs.selected)
+	}
+}
+
+func TestDashboardApplyDefaultSelectionRetainsAllOnRefresh(t *testing.T) {
+	multipleEnabled := true
+	all := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "All", Type: "query", Multiple: &multipleEnabled},
+		options:  []string{"a", "b", "c"},
+		selected: []string{"a", "b"},
+		allSel:   true,
+	}
+	applyDefaultSelection(all)
+	if !reflect.DeepEqual(all.selected, []string{"a", "b", "c"}) || !all.allSel {
+		t.Errorf("All selection after refresh = %v, allSel=%t; want [a b c], true",
+			all.selected, all.allSel)
+	}
+
+	partial := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "Partial", Type: "query", Multiple: &multipleEnabled},
+		options:  []string{"a", "c"},
+		selected: []string{"a"},
+	}
+	applyDefaultSelection(partial)
+	if !reflect.DeepEqual(partial.selected, []string{"a"}) || partial.allSel {
+		t.Errorf("partial selection after refresh = %v, allSel=%t; want [a], false",
+			partial.selected, partial.allSel)
+	}
+}
+
+func TestDashboardApplyDefaultSelectionKeepsUnavailableDeclaredDefaults(t *testing.T) {
+	multipleEnabled := true
+	single := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "Single", Type: "query", DefaultValue: catalog.DashboardValue{"declared-single"}},
+		options:  []string{"available-single"},
+		selected: []string{"stale-single"},
+	}
+	multiple := &dashVarState{
+		def:      catalog.DashboardVariable{Key: "Multiple", Type: "query", Multiple: &multipleEnabled, DefaultValue: catalog.DashboardValue{"declared-multiple"}},
+		options:  []string{"available-multiple"},
+		selected: []string{"stale-multiple"},
+	}
+
+	applyDefaultSelection(single)
+	applyDefaultSelection(multiple)
+
+	if !reflect.DeepEqual(single.selected, []string{"declared-single"}) {
+		t.Errorf("single selection = %v, want unavailable declared default", single.selected)
+	}
+	if !reflect.DeepEqual(multiple.selected, []string{"declared-multiple"}) {
+		t.Errorf("multiple selection = %v, want unavailable declared default", multiple.selected)
 	}
 }
 

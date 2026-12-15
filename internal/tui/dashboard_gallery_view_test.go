@@ -331,7 +331,11 @@ func TestDashboardVisibleTilesReuseRenderedRangeCache(t *testing.T) {
 		t.Fatalf("visible tile calculation re-rendered the grid: range = %+v, want cached %+v", v.tileRanges[0], sentinel)
 	}
 
+	generation := v.tileSetGeneration
 	v.buildTiles()
+	if v.tileSetGeneration != generation+1 {
+		t.Fatalf("tile-set generation = %d, want %d after rebuilding", v.tileSetGeneration, generation+1)
+	}
 	v.visibleTileIndices()
 	if len(v.tileRanges) != len(v.tiles) || v.tileRanges[0] == sentinel {
 		t.Fatalf("tile-set change did not rebuild range cache: ranges = %+v", v.tileRanges)

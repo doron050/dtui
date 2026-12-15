@@ -17,6 +17,8 @@ import (
 	"github.com/Dynatrace/dtctl/pkg/resources/iam"
 	"github.com/Dynatrace/dtctl/pkg/resources/segment"
 	"github.com/Dynatrace/dtctl/pkg/resources/slo"
+	sdkdocument "github.com/Dynatrace/dtctl/sdk/api/document"
+	"github.com/Dynatrace/dtctl/sdk/httpclient"
 	"github.com/Dynatrace/dtctl/sdk/session"
 	"github.com/dynatrace-oss/dtui/internal/tui"
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
@@ -35,7 +37,7 @@ func tuiSources(c *session.Client) map[string]tui.Source {
 		"anomaly-detectors": detectorSource(anomalydetector.NewHandler(c)),
 		"log-patterns":      logPatternSource(analyzer.NewHandler(c)),
 		"dashboards":        dashboardSource(document.NewHandler(c), c.CurrentUserID),
-		"dashboard-doc":     dashboardDocSource(document.NewHandler(c)),
+		"dashboard-doc":     dashboardDocSource(sdkdocument.NewHandler(httpclient.Wrap(c.HTTP()))),
 		"resolve-users":     userSource(iam.NewHandler(c)),
 	}
 }
@@ -63,12 +65,7 @@ type dashboardAPI interface {
 }
 
 type dashboardDocAPI interface {
-	Get(id string) (*document.Document, error)
-}
-
-type dashboardDocResult struct {
-	doc *document.Document
-	err error
+	Get(ctx context.Context, id string) (*sdkdocument.Document, error)
 }
 
 func dashboardDocSource(h dashboardDocAPI) tui.Source {
@@ -77,21 +74,9 @@ func dashboardDocSource(h dashboardDocAPI) tui.Source {
 		if id == "" {
 			return nil, fmt.Errorf("dashboard id is required")
 		}
-		result := make(chan dashboardDocResult, 1)
-		go func() {
-			doc, err := h.Get(id)
-			result <- dashboardDocResult{doc: doc, err: err}
-		}()
-		var doc *document.Document
-		select {
-		case <-ctx.Done():
-			// Get has no context; return now and discard its late result.
-			return nil, ctx.Err()
-		case got := <-result:
-			doc = got.doc
-			if got.err != nil {
-				return nil, got.err
-			}
+		doc, err := h.Get(ctx, id)
+		if err != nil {
+			return nil, err
 		}
 		rec := map[string]any{
 			"id":          doc.ID,

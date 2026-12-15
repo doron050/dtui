@@ -14,6 +14,7 @@ import (
 	"github.com/Dynatrace/dtctl/pkg/resources/iam"
 	"github.com/Dynatrace/dtctl/pkg/resources/segment"
 	"github.com/Dynatrace/dtctl/pkg/resources/slo"
+	sdkdocument "github.com/Dynatrace/dtctl/sdk/api/document"
 	"github.com/dynatrace-oss/dtui/internal/tui/catalog"
 )
 
@@ -188,28 +189,27 @@ type fakeDashboardAPI struct {
 
 type fakeDashboardDocAPI struct {
 	gotID string
-	doc   *document.Document
+	doc   *sdkdocument.Document
 	err   error
 }
 
 type blockingDashboardDocAPI struct {
 	started chan struct{}
-	release chan struct{}
 }
 
-func (f *blockingDashboardDocAPI) Get(id string) (*document.Document, error) {
+func (f *blockingDashboardDocAPI) Get(ctx context.Context, id string) (*sdkdocument.Document, error) {
 	close(f.started)
-	<-f.release
-	return &document.Document{ID: id}, nil
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
-func (f *fakeDashboardDocAPI) Get(id string) (*document.Document, error) {
+func (f *fakeDashboardDocAPI) Get(_ context.Context, id string) (*sdkdocument.Document, error) {
 	f.gotID = id
 	return f.doc, f.err
 }
 
 func TestDashboardDocSourceFetchesContent(t *testing.T) {
-	api := &fakeDashboardDocAPI{doc: &document.Document{
+	api := &fakeDashboardDocAPI{doc: &sdkdocument.Document{
 		ID: "dash-1", Name: "Fleet", Type: "dashboard", Version: 3,
 		Content: []byte(`{"version":21,"tiles":{},"layouts":{}}`),
 	}}
@@ -229,8 +229,7 @@ func TestDashboardDocSourceFetchesContent(t *testing.T) {
 }
 
 func TestDashboardDocSourceReturnsOnContextCancellation(t *testing.T) {
-	api := &blockingDashboardDocAPI{started: make(chan struct{}), release: make(chan struct{})}
-	defer close(api.release)
+	api := &blockingDashboardDocAPI{started: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan error, 1)

@@ -103,6 +103,13 @@ const sampleDashboardJSON = `{
 }`
 
 func driveCmd(v *dashboardView, cmd tea.Cmd) {
+	driveCmdAtDepth(v, cmd, 0)
+}
+
+func driveCmdAtDepth(v *dashboardView, cmd tea.Cmd, depth int) {
+	if depth >= 256 {
+		panic("dashboard command chain exceeded its test bound")
+	}
 	if cmd == nil {
 		return
 	}
@@ -112,13 +119,13 @@ func driveCmd(v *dashboardView, cmd tea.Cmd) {
 	}
 	if batch, ok := msg.(tea.BatchMsg); ok {
 		for _, sub := range batch {
-			driveCmd(v, sub)
+			driveCmdAtDepth(v, sub, depth+1)
 		}
 		return
 	}
 	next := v.Update(msg)
 	if next != nil {
-		driveCmd(v, next)
+		driveCmdAtDepth(v, next, depth+1)
 	}
 }
 
