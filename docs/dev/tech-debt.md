@@ -150,3 +150,12 @@ local wasm build that includes a home folder, and with it a user name. The
 extension is loaded unpacked today and the file is git-ignored, so nothing
 leaves the machine. Fix: decide `-trimpath` for both builds together,
 before the extension is distributed.
+
+## Dashboard tiles keep a stale selection when a variable fails
+
+When a scope change re-resolves a dashboard query variable and that query
+fails, the variable keeps its previous selection. Tiles that depend on it then
+run with that selection under the new scope. Segment scope is still applied,
+so nothing escapes the filter, but the selected values may not exist in the
+new scope. Fix: have dependent tiles show a "variable failed" state instead of
+querying (`internal/tui/dashboard_load.go`).
