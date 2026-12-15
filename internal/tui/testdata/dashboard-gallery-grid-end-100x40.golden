@@ -22,7 +22,7 @@
 │ press 'o' to open this dash… │ │ press 'o' to view in Dashbo… │ │  checkout  1                   │
 ╰──────────────────────────────╯ ╰──────────────────────────────╯ ╰────────────────────────────────╯
 ╭──────────────────────────────╮ ╭──────────────────────────────╮ ╭────────────────────────────────╮
-│ Base query con… [value S 1]  │ │ Tile timef… [value ⏱2h S 1]  │ │ Tile segment ove… [value S 1]  │
+│ Base query con… [value S 1]  │ │ Tile time… [value ⏱-2h S 1]  │ │ Tile segment ove… [value S 1]  │
 │  123                         │ │  2                           │ │  1                             │
 │  requests                    │ │  value                       │ │  value                         │
 ╰──────────────────────────────╯ ╰──────────────────────────────╯ ╰────────────────────────────────╯

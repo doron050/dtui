@@ -34,6 +34,7 @@ type tileRenderState struct {
 	segments         []exec.FilterSegmentRef
 	showSegmentBadge bool
 	timeframeLabel   string
+	timeframeBadge   string
 }
 
 // mdLinkRe strips Markdown links `[label](url)` -> `label` in table cells.
@@ -1799,6 +1800,9 @@ func firstScalarField(rec map[string]any) string {
 	if f := firstNumericField(rec); f != "" {
 		return f
 	}
+	if fields := numericArrayFields(rec); len(fields) > 0 {
+		return fields[0]
+	}
 	for _, k := range sortedKeys(rec) {
 		if k == "timeframe" || k == "interval" {
 			continue
@@ -1812,6 +1816,69 @@ func firstScalarField(rec map[string]any) string {
 		return k
 	}
 	return ""
+}
+
+func dashboardCompactTimeframeBadge(spec *catalog.DashboardTileTimeframe, tf catalog.Timeframe) string {
+	if spec == nil {
+		return ""
+	}
+	from := strings.TrimSpace(spec.From)
+	if from == "" {
+		return ""
+	}
+	if _, err := time.Parse(time.RFC3339, from); err != nil {
+		lower := strings.ToLower(from)
+		switch {
+		case strings.HasPrefix(lower, "now()"):
+			from = from[len("now()"):]
+		case strings.HasPrefix(lower, "now"):
+			from = from[len("now"):]
+		}
+		if from == "" {
+			return "now"
+		}
+		return from
+	}
+	duration := tf.Dur.Round(time.Second)
+	if duration <= 0 {
+		return "custom"
+	}
+	hours := int64(duration / time.Hour)
+	if hours > 0 {
+		remainder := duration % time.Hour
+		if remainder == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		minutes := int64(math.Round(float64(remainder) / float64(time.Minute)))
+		if minutes >= 60 {
+			hours++
+			minutes = 0
+		}
+		if minutes > 0 {
+			return fmt.Sprintf("%dh%dm", hours, minutes)
+		}
+		return fmt.Sprintf("%dh", hours)
+	}
+	minutes := int64(duration / time.Minute)
+	if minutes > 0 {
+		if duration%time.Minute == 0 {
+			return fmt.Sprintf("%dm", minutes)
+		}
+		seconds := int64(math.Round(float64(duration%time.Minute) / float64(time.Second)))
+		if seconds >= 60 {
+			minutes++
+			seconds = 0
+		}
+		if seconds > 0 {
+			return fmt.Sprintf("%dm%ds", minutes, seconds)
+		}
+		return fmt.Sprintf("%dm", minutes)
+	}
+	seconds := int64(math.Ceil(duration.Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	return fmt.Sprintf("%ds", seconds)
 }
 
 func firstNumericField(rec map[string]any) string {

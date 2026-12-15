@@ -32,7 +32,7 @@
 │ press 'o' to open this dashboard in the browser  │ │ press 'o' to view in Dashboards or ':slos' for … │ │  checkout  1       5                               │
 ╰──────────────────────────────────────────────────╯ ╰──────────────────────────────────────────────────╯ ╰────────────────────────────────────────────────────╯
 ╭──────────────────────────────────────────────────╮ ╭──────────────────────────────────────────────────╮ ╭────────────────────────────────────────────────────╮
-│ Base query continuation [value S 1]              │ │ Tile timeframe override [value ⏱2h S 1]          │ │ Tile segment override [value S 1]                  │
+│ Base query continuation [value S 1]              │ │ Tile timeframe override [value ⏱-2h S 1]         │ │ Tile segment override [value S 1]                  │
 │  123                                             │ │  2                                               │ │  1                                                 │
 │  requests                                        │ │  value                                           │ │  value                                             │
 ╰──────────────────────────────────────────────────╯ ╰──────────────────────────────────────────────────╯ ╰────────────────────────────────────────────────────╯

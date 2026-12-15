@@ -513,10 +513,13 @@ func (v *dashboardView) startTileQueries() tea.Cmd {
 			continue
 		}
 		tf := v.tf
+		st.timeframeLabel = ""
+		st.timeframeBadge = ""
 		if st.entry.Tile.Timeframe != nil && st.entry.Tile.Timeframe.Enabled {
 			if override, ok := catalog.ParseDashboardTimeframe(st.entry.Tile.Timeframe.From, st.entry.Tile.Timeframe.To, now); ok {
 				tf = override
 				st.timeframeLabel = override.Label
+				st.timeframeBadge = dashboardCompactTimeframeBadge(st.entry.Tile.Timeframe, override)
 				if st.timeframeLabel == "" {
 					st.timeframeLabel = "custom"
 				}
@@ -1050,7 +1053,11 @@ func (v *dashboardView) renderTileCard(idx, cardW int, zoomed bool) string {
 	titleText := dashboardTileTitle(st.entry)
 	badge := tileVizBadge(st.entry.Tile)
 	if st.timeframeLabel != "" {
-		badge += " ⏱" + st.timeframeLabel
+		gridLabel := st.timeframeBadge
+		if gridLabel == "" {
+			gridLabel = st.timeframeLabel
+		}
+		badge += " ⏱" + gridLabel
 	}
 	if st.showSegmentBadge {
 		badge += " S"

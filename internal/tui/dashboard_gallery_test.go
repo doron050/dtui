@@ -876,6 +876,28 @@ func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 	}
 }
 
+func TestDashboardSingleValueAutoselectsLastNonNullNumericArray(t *testing.T) {
+	st := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Title:         "CPU sparkline",
+			Visualization: "singleValue",
+		}},
+		records: []map[string]any{{
+			"service": "synthetic",
+			"cpu":     []any{"5.8", nil, "6.4"},
+		}},
+	}
+	lines := renderSingleValueTile(st, 60, 8)
+	if len(lines) == 0 {
+		t.Fatal("single-value renderer returned no lines")
+	}
+	valueLine := ansi.Strip(lines[0])
+	if !strings.Contains(valueLine, "6.4") || strings.Contains(valueLine, "—") {
+		t.Errorf("unconfigured single-value tile did not select the last non-null array value:\n%s",
+			ansi.Strip(strings.Join(lines, "\n")))
+	}
+}
+
 func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 	honeycomb := dashboardGalleryTileState(t, "honeycomb")
 	honeycombLines := renderTileBody(honeycomb, 100, 16, true)
@@ -1326,7 +1348,7 @@ func TestDashboardSingleValueColorRulesAndViewNavigation(t *testing.T) {
 func TestDashboardTileMetadataAndClipping(t *testing.T) {
 	v := dashboardGalleryView(t)
 	timeCard := ansi.Strip(v.renderTileCard(mustTileIndex(t, v.doc, "42"), 80, false))
-	if !strings.Contains(timeCard, "⏱2h") {
+	if !strings.Contains(timeCard, "⏱-2h") {
 		t.Errorf("tile timeframe badge missing: %s", timeCard)
 	}
 	segmentCard := ansi.Strip(v.renderTileCard(mustTileIndex(t, v.doc, "43"), 80, false))
@@ -1350,6 +1372,47 @@ func TestDashboardTileMetadataAndClipping(t *testing.T) {
 		if width := ansi.StringWidth(ansi.Strip(line)); width > 18 {
 			t.Errorf("rendered line width = %d, want <=18: %q", width, line)
 		}
+	}
+}
+
+func TestDashboardTileTimeframeGridBadgeIsCompact(t *testing.T) {
+	now := catalog.Now()
+	relativeSpec := &catalog.DashboardTileTimeframe{From: "-1d@d", To: "@d", Enabled: true}
+	relative, ok := catalog.ParseDashboardTimeframe(relativeSpec.From, relativeSpec.To, now)
+	if !ok {
+		t.Fatal("failed to parse synthetic snapped timeframe")
+	}
+	if got := dashboardCompactTimeframeBadge(relativeSpec, relative); got != "-1d@d" {
+		t.Errorf("relative grid timeframe badge = %q, want raw expression", got)
+	}
+
+	absoluteSpec := &catalog.DashboardTileTimeframe{
+		From:    "2026-12-13T00:00:00Z",
+		To:      "2026-12-14T00:00:00Z",
+		Enabled: true,
+	}
+	absolute, ok := catalog.ParseDashboardTimeframe(absoluteSpec.From, absoluteSpec.To, now)
+	if !ok {
+		t.Fatal("failed to parse synthetic absolute timeframe")
+	}
+	if got := dashboardCompactTimeframeBadge(absoluteSpec, absolute); got != "24h" {
+		t.Errorf("absolute grid timeframe badge = %q, want 24h", got)
+	}
+
+	v := dashboardGalleryView(t)
+	index := mustTileIndex(t, v.doc, "42")
+	st := v.tiles[index]
+	st.entry.Tile.Timeframe = absoluteSpec
+	st.timeframeLabel = absolute.Label
+	st.timeframeBadge = dashboardCompactTimeframeBadge(absoluteSpec, absolute)
+	grid := ansi.Strip(v.renderTileCard(index, 80, false))
+	if !strings.Contains(grid, "⏱24h") || strings.Contains(grid, absolute.Label) {
+		t.Errorf("grid card did not use a compact timeframe badge:\n%s", grid)
+	}
+	v.focus = index
+	zoom := ansi.Strip(v.renderZoomedTile(100, 20))
+	if !strings.Contains(zoom, absolute.Label) {
+		t.Errorf("zoom header lost the full timeframe label %q:\n%s", absolute.Label, zoom)
 	}
 }
 
