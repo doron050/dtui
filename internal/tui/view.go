@@ -40,6 +40,8 @@ type keyHint struct {
 // data; the app animates the loading spinner while the visible view is busy.
 type busyReporter interface{ Busy() bool }
 
+type suspender interface{ Suspend() }
+
 // --- navigation messages ------------------------------------------------------
 
 // pushViewMsg opens a catalog view. replace resets the stack (command-bar

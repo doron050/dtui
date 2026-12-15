@@ -16,6 +16,9 @@ func (v *dashboardView) beginGeneration() {
 	if v.generationCancel != nil {
 		v.generationCancel()
 	}
+	if v.viewCtx == nil || v.viewCtx.Err() != nil {
+		v.viewCtx, v.viewCancel = context.WithCancel(context.Background())
+	}
 	v.seq++
 	v.generationCtx, v.generationCancel = context.WithCancel(v.viewCtx)
 	v.tileQueue = nil
@@ -24,6 +27,43 @@ func (v *dashboardView) beginGeneration() {
 		st.loading = false
 		st.queued = false
 	}
+}
+
+func (v *dashboardView) Suspend() {
+	v.suspended = true
+	v.seq++
+	if v.generationCancel != nil {
+		v.generationCancel()
+	}
+	if v.viewCancel != nil {
+		v.viewCancel()
+	}
+	v.generationCtx = nil
+	v.generationCancel = nil
+	v.viewCtx = nil
+	v.viewCancel = nil
+	v.tileQueue = nil
+	v.inFlight = 0
+	for _, st := range v.tiles {
+		st.loading = false
+		st.queued = false
+	}
+	for _, vs := range v.vars {
+		if vs.def.Type == "query" && !vs.resolved {
+			vs.loading = false
+		}
+	}
+	if v.doc == nil {
+		v.docLoading = false
+	}
+}
+
+func (v *dashboardView) resumeGeneration() tea.Cmd {
+	if v.doc == nil {
+		return v.loadDocument()
+	}
+	v.beginGeneration()
+	return v.dispatchPendingVarsOrTiles()
 }
 
 func (v *dashboardView) loadDocument() tea.Cmd {

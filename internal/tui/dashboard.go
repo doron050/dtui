@@ -59,6 +59,7 @@ type dashboardView struct {
 	viewCancel       context.CancelFunc
 	generationCtx    context.Context
 	generationCancel context.CancelFunc
+	suspended        bool
 
 	doc        *catalog.DashboardDoc
 	docLoading bool
@@ -146,6 +147,19 @@ func (v *dashboardView) Refresh() tea.Cmd {
 func (v *dashboardView) SetTimeframe(tf catalog.Timeframe) tea.Cmd {
 	v.tf = tf
 	v.tfOverridden = true
+	if v.suspended {
+		if v.doc != nil {
+			v.invalidateTileQueries()
+			for _, vs := range v.vars {
+				if vs.def.Type == "query" {
+					vs.resolved = false
+					vs.loading = false
+					vs.err = nil
+				}
+			}
+		}
+		return nil
+	}
 	if v.doc == nil {
 		return v.loadDocument()
 	}
@@ -265,9 +279,33 @@ func (v *dashboardView) focusedTile() *tileRenderState {
 // --- Update ------------------------------------------------------------------
 
 func (v *dashboardView) Update(msg tea.Msg) tea.Cmd {
+	if size, ok := msg.(bodySizeMsg); ok {
+		v.width, v.height = size.width, size.height
+	}
+	if v.suspended {
+		if _, ok := msg.(dataMsg); ok {
+			return nil
+		}
+		v.suspended = false
+		resume := v.resumeGeneration()
+		if _, ok := msg.(bodySizeMsg); ok {
+			return resume
+		}
+		return tea.Batch(resume, v.updateMessage(msg))
+	}
+	if v.generationCtx != nil && v.generationCtx.Err() != nil {
+		resume := v.resumeGeneration()
+		if _, ok := msg.(bodySizeMsg); ok {
+			return resume
+		}
+		return tea.Batch(resume, v.updateMessage(msg))
+	}
+	return v.updateMessage(msg)
+}
+
+func (v *dashboardView) updateMessage(msg tea.Msg) tea.Cmd {
 	switch m := msg.(type) {
 	case bodySizeMsg:
-		v.width, v.height = m.width, m.height
 		return v.scheduleVisibleTiles(nil)
 	case dataMsg:
 		return v.handleData(m)

@@ -73,13 +73,12 @@ budget:
 
 ### Document schema versions
 
-The viewer's supported dashboard document schema is version **21**, the
-version in the parser fixture and the live bench document
-(`content.version`). `ParseDashboardDoc` remains tolerant: documents with
-other versions are parsed best-effort rather than rejected, and the viewer
-shows a visible notice that the schema is outside the supported version.
-Per-tile versions such as `queryConfig.version` are independent of the
-document version.
+The viewer supports dashboard document schema versions **19–21**, observed on
+a live tenant. The parser fixture is version **21**. `ParseDashboardDoc`
+remains tolerant: documents with versions outside this range are parsed
+best-effort rather than rejected, and the viewer shows a visible notice that
+the schema is outside the supported range. Per-tile versions such as
+`queryConfig.version` are independent of the document version.
 
 This decision supersedes the dashboard-tile-rendering clause in
 [ADR-0014](0014-breadth-not-depth.md) and the corresponding vision and design

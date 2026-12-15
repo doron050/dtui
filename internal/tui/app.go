@@ -596,6 +596,7 @@ func (a *app) navigate(view viewModel, replace bool) tea.Cmd {
 	a.notice = queryNotice{}
 	a.prev = a.stack
 	if replace {
+		suspendDroppedViews(a.stack, nil)
 		a.stack = []viewModel{view}
 	} else {
 		a.stack = append(append([]viewModel{}, a.stack...), view)
@@ -605,6 +606,23 @@ func (a *app) navigate(view viewModel, replace bool) tea.Cmd {
 		view.Update(bodySizeMsg{width: a.width, height: a.bodyHeight()}),
 		view.Init(),
 	)
+}
+
+func suspendDroppedViews(removed, retained []viewModel) {
+	keep := make(map[viewModel]bool, len(retained))
+	for _, view := range retained {
+		keep[view] = true
+	}
+	seen := make(map[viewModel]bool, len(removed))
+	for _, view := range removed {
+		if keep[view] || seen[view] {
+			continue
+		}
+		seen[view] = true
+		if s, ok := view.(suspender); ok {
+			s.Suspend()
+		}
+	}
 }
 
 func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
@@ -736,6 +754,7 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 			)
 		case "-":
 			if a.prev != nil {
+				suspendDroppedViews(a.stack, a.prev)
 				a.stack, a.prev = a.prev, a.stack
 				return a.top().Update(bodySizeMsg{width: a.width, height: a.bodyHeight()})
 			}
@@ -749,6 +768,7 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 			if len(a.stack) > 1 {
 				a.prev = a.stack
 				popped := top
+				suspendDroppedViews([]viewModel{popped}, a.stack[:len(a.stack)-1])
 				a.stack = a.stack[:len(a.stack)-1]
 				a.notice = queryNotice{} // stale for the view we just left
 				if tf, ok := a.windowBelow[popped]; ok {
@@ -1082,6 +1102,7 @@ func (a *app) applyFacetBelow(msg applyFacetMsg) tea.Cmd {
 			return statusErr(fmt.Sprintf("%s rows carry no %s field", tv.spec.Name, msg.field))
 		}
 		a.prev = a.stack
+		suspendDroppedViews(a.stack[i+1:], a.stack[:i+1])
 		a.stack = a.stack[:i+1]
 		return tv.addFacet(catalog.Facet{Field: msg.field, Value: msg.value, Tokens: msg.tokens})
 	}

@@ -63,15 +63,23 @@ func TestParseDashboardDocAndLayoutRows(t *testing.T) {
 }
 
 func TestDashboardDocumentVersionSupportIsExplicitAndBestEffort(t *testing.T) {
-	if !DashboardDocVersionSupported(21) {
-		t.Fatal("dashboard document version 21 should be supported")
-	}
-	if DashboardDocVersionSupported(22) {
-		t.Fatal("dashboard document version 22 should be best-effort")
+	for _, tc := range []struct {
+		version   int
+		supported bool
+	}{
+		{version: 18, supported: false},
+		{version: 19, supported: true},
+		{version: 20, supported: true},
+		{version: 21, supported: true},
+		{version: 22, supported: false},
+	} {
+		if got := DashboardDocVersionSupported(tc.version); got != tc.supported {
+			t.Errorf("DashboardDocVersionSupported(%d) = %v, want %v", tc.version, got, tc.supported)
+		}
 	}
 	doc, err := ParseDashboardDoc([]byte(`{"version":22,"tiles":{},"layouts":{}}`))
 	if err != nil || doc.Version != 22 {
-		t.Fatalf("unsupported version should parse best-effort: doc=%+v err=%v", doc, err)
+		t.Fatalf("unsupported version should still parse best-effort: doc=%+v err=%v", doc, err)
 	}
 }
 

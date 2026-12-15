@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,6 +153,107 @@ func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 	for slug := range wantRefresh {
 		if !gotRefresh[slug] {
 			t.Errorf("refresh did not re-query in-range loaded tile %q", slug)
+		}
+	}
+}
+
+func TestDashboardSuspendCancelsAndResumesVisibleTiles(t *testing.T) {
+	var mu sync.Mutex
+	queryCounts := map[string]int{}
+	started := make(chan context.Context, 1)
+	finished := make(chan tea.Msg, 1)
+	ds := &dataSource{
+		runContextFn: func(ctx context.Context, dql string) ([]map[string]any, error) {
+			slug := dashboardQuerySlug(dql)
+			mu.Lock()
+			queryCounts[slug]++
+			call := queryCounts[slug]
+			mu.Unlock()
+			if slug == "tile-02" && call == 1 {
+				started <- ctx
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return []map[string]any{{"count": "1"}}, nil
+		},
+	}
+	v := newDashboardView(ds, "dashboard-synthetic-suspend", "Suspend", nil, catalog.DefaultTimeframe)
+	t.Cleanup(func() {
+		if v.generationCancel != nil {
+			v.generationCancel()
+		}
+		if v.viewCancel != nil {
+			v.viewCancel()
+		}
+	})
+	v.doc = syntheticDashboardDoc(t, 42)
+	v.buildTiles()
+	v.initVariables()
+	v.width, v.height = 80, 20
+	v.beginGeneration()
+
+	initialCmd := v.startTileQueries()
+	if initialCmd == nil {
+		t.Fatal("visible tile query returned no command")
+	}
+	initialMsg, ok := initialCmd().(tea.BatchMsg)
+	if !ok || len(initialMsg) < 2 {
+		t.Fatalf("initial visible tile commands = %T, want at least two batched queries", initialMsg)
+	}
+	firstResult := initialMsg[0]()
+	firstMsg, ok := firstResult.(dataMsg)
+	if !ok {
+		t.Fatalf("first tile query returned %T, want dataMsg", firstResult)
+	}
+	v.Update(firstMsg)
+	go func() { finished <- initialMsg[1]() }()
+
+	var oldContext context.Context
+	select {
+	case oldContext = <-started:
+	case <-time.After(time.Second):
+		t.Fatal("second tile query did not start")
+	}
+
+	a := &app{stack: []viewModel{&homeView{}, v}, width: 80, height: 24}
+	a.handleKey(key("esc"))
+	select {
+	case <-oldContext.Done():
+	case <-time.After(time.Second):
+		t.Fatal("popping the dashboard did not cancel its active query")
+	}
+	cancelledMsg := <-finished
+	a.dispatch(cancelledMsg)
+
+	resumeCmd := a.handleKey(key("-"))
+	var drive func(tea.Cmd)
+	drive = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		switch msg := cmd().(type) {
+		case tea.BatchMsg:
+			for _, child := range msg {
+				drive(child)
+			}
+		case dataMsg:
+			drive(a.dispatch(msg))
+		}
+	}
+	drive(resumeCmd)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := queryCounts["tile-01"]; got != 1 {
+		t.Errorf("already-loaded first tile queried %d times, want once", got)
+	}
+	if got := queryCounts["tile-02"]; got != 2 {
+		t.Errorf("cancelled second tile queried %d times, want cancellation plus one resumed query", got)
+	}
+	for _, idx := range v.visibleTileIndices() {
+		slug := dashboardQuerySlug(v.doc.QueryForTile(v.tiles[idx].entry.Tile))
+		if queryCounts[slug] == 0 {
+			t.Errorf("visible tile %q was not queried after returning", slug)
 		}
 	}
 }
