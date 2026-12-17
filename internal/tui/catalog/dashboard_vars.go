@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 type DashboardVariable struct {
 	Version      int            `json:"version"`
 	Key          string         `json:"key"`
+	DecodeErr    string         `json:"-"`
+	Skip         bool           `json:"-"`
 	Type         string         `json:"type"` // "query", "text", "csv", "code"
 	Visible      *bool          `json:"visible,omitempty"`
 	Editable     *bool          `json:"editable,omitempty"`
@@ -22,9 +25,62 @@ type DashboardVariable struct {
 }
 
 func (v *DashboardVariable) UnmarshalJSON(data []byte) error {
-	type plain DashboardVariable
-	decodeLenient(data, (*plain)(v))
+	*v = DashboardVariable{}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	if values == nil {
+		v.Skip = true
+		return nil
+	}
+	key, ok := values["key"]
+	if !ok || decodeDashboardString(key, "key", &v.Key) != nil || v.Key == "" {
+		v.Skip = true
+		return nil
+	}
+	for _, field := range []struct {
+		name string
+		dst  *string
+	}{
+		{name: "type", dst: &v.Type},
+		{name: "input", dst: &v.Input},
+	} {
+		if raw, ok := values[field.name]; ok {
+			if err := decodeDashboardString(raw, field.name, field.dst); err != nil {
+				v.setDecodeErr(err)
+			}
+		}
+	}
+	if raw, ok := values["multiple"]; ok {
+		var multiple bool
+		if err := decodeDashboardBool(raw, "multiple", &multiple); err != nil {
+			v.setDecodeErr(err)
+		} else {
+			v.Multiple = &multiple
+		}
+	}
+	if raw, ok := values["defaultValue"]; ok {
+		if err := json.Unmarshal(raw, &v.DefaultValue); err != nil {
+			v.setDecodeErr(fmt.Errorf("defaultValue: invalid value"))
+		}
+	}
+	if raw, ok := values["version"]; ok {
+		decodeLenientInto(raw, reflect.ValueOf(&v.Version).Elem(), "version", nil)
+	}
+	if raw, ok := values["visible"]; ok {
+		decodeLenientInto(raw, reflect.ValueOf(&v.Visible).Elem(), "visible", nil)
+	}
+	if raw, ok := values["editable"]; ok {
+		decodeLenientInto(raw, reflect.ValueOf(&v.Editable).Elem(), "editable", nil)
+	}
 	return nil
+}
+
+func (v *DashboardVariable) setDecodeErr(err error) {
+	if v.DecodeErr == "" && err != nil {
+		v.DecodeErr = err.Error()
+	}
 }
 
 // IsVisible reports whether the variable should be shown in the variables bar.

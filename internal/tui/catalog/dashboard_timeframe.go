@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,22 +13,10 @@ type DashboardDefaultTimeframe struct {
 	Value   DashboardTimeframeSpec `json:"value"`
 }
 
-func (t *DashboardDefaultTimeframe) UnmarshalJSON(data []byte) error {
-	type plain DashboardDefaultTimeframe
-	decodeLenient(data, (*plain)(t))
-	return nil
-}
-
 // DashboardTimeframeSpec holds raw from/to strings ("now()-7d", RFC3339, …).
 type DashboardTimeframeSpec struct {
 	From string `json:"from"`
 	To   string `json:"to"`
-}
-
-func (t *DashboardTimeframeSpec) UnmarshalJSON(data []byte) error {
-	type plain DashboardTimeframeSpec
-	decodeLenient(data, (*plain)(t))
-	return nil
 }
 
 // DashboardTileTimeframe accepts both the wrapped current format and legacy
@@ -40,28 +27,10 @@ type DashboardTileTimeframe struct {
 	Enabled bool
 }
 
-// UnmarshalJSON tolerates malformed values and the two persisted timeframe shapes.
+// UnmarshalJSON accepts the wrapped and legacy flat timeframe shapes.
 func (t *DashboardTileTimeframe) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
-		return nil
-	}
-	if wrapped, ok := raw["tileTimeframe"]; ok {
-		var bounds DashboardTimeframeSpec
-		if json.Unmarshal(wrapped, &bounds) == nil {
-			t.From, t.To = bounds.From, bounds.To
-		}
-		var enabled bool
-		if json.Unmarshal(raw["tileTimeframeEnabled"], &enabled) == nil {
-			t.Enabled = enabled
-		}
-		return nil
-	}
-	var bounds DashboardTimeframeSpec
-	if json.Unmarshal(data, &bounds) == nil {
-		t.From, t.To, t.Enabled = bounds.From, bounds.To, bounds.From != "" || bounds.To != ""
-	}
-	return nil
+	*t = DashboardTileTimeframe{}
+	return decodeDashboardTileTimeframe(data, "timeframe", t)
 }
 
 // --- Timeframe helpers -------------------------------------------------------

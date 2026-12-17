@@ -74,7 +74,14 @@ func (v *dashboardView) View(width, height int) string {
 
 func (v *dashboardView) renderChrome(width int) (header, schemaNotice, varsBar string, headerLines int) {
 	header = v.renderHeader(width)
-	schemaNotice = v.renderSchemaNotice(width)
+	var notices []string
+	if notice := v.renderSchemaNotice(width); notice != "" {
+		notices = append(notices, notice)
+	}
+	if notice := v.renderSettingDropNotice(width); notice != "" {
+		notices = append(notices, notice)
+	}
+	schemaNotice = strings.Join(notices, "\n")
 	varsBar = v.renderVarsBar(width)
 	headerLines = lipgloss.Height(header)
 	if schemaNotice != "" {
@@ -84,6 +91,21 @@ func (v *dashboardView) renderChrome(width int) (header, schemaNotice, varsBar s
 		headerLines += lipgloss.Height(varsBar)
 	}
 	return
+}
+
+func (v *dashboardView) renderSettingDropNotice(width int) string {
+	if v.doc == nil || !catalog.DashboardDocVersionSupported(v.doc.Version) {
+		return ""
+	}
+	total := 0
+	for _, tile := range v.doc.Tiles {
+		total += len(tile.SettingDrops)
+	}
+	if total == 0 {
+		return ""
+	}
+	message := fmt.Sprintf(" %d tile settings unreadable; using defaults", total)
+	return ansi.Truncate(theme.Dim.Render(message), width, "…")
 }
 
 func (v *dashboardView) cacheTileRanges(width, height, headerLines int) {
@@ -214,7 +236,7 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 	for _, idxs := range v.rowIndices {
 		// Keep narrow terminal cards side-by-side when each still has a body
 		// column after borders and padding.
-		availableWidth := width - max(0, len(idxs)-1)
+		availableWidth := max(0, width-max(0, len(idxs)-1))
 		sideBySide := len(idxs) > 1 && availableWidth/len(idxs) >= 12
 		if !sideBySide {
 			for _, idx := range idxs {
@@ -235,17 +257,20 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 		for _, idx := range idxs {
 			totalW += max(1, v.tiles[idx].entry.Layout.W)
 		}
+		if totalW <= 0 {
+			totalW = len(idxs)
+		}
 		gap := len(idxs) - 1
-		avail := width - gap
+		avail := max(0, width-gap)
 		widths := make([]int, len(idxs))
 		used := 0
 		for i, idx := range idxs {
 			if i == len(idxs)-1 {
-				widths[i] = avail - used
+				widths[i] = max(1, avail-used)
 			} else {
 				remainingCards := len(idxs) - i - 1
-				maxWidth := avail - used - remainingCards*12
-				w := avail * max(1, v.tiles[idx].entry.Layout.W) / totalW
+				maxWidth := max(12, avail-used-remainingCards*12)
+				w := avail * max(1, v.tiles[idx].entry.Layout.W) / max(1, totalW)
 				w = max(12, min(maxWidth, w))
 				widths[i] = w
 				used += w
@@ -443,6 +468,9 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 	if st.entry.Tile.Description != "" {
 		lines = append(lines, " "+theme.Dim.Render(ansi.Truncate(catalog.SafeText(st.entry.Tile.Description), width-2, "…")))
 	}
+	if dropLine := dashboardTileSettingDropLine(st, width-2); dropLine != "" {
+		lines = append(lines, dropLine)
+	}
 	lines = append(lines, theme.Rule.Render(strings.Repeat("─", width)))
 	lines = append(lines, bodyLines...)
 
@@ -452,6 +480,30 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 	}
 	end := min(len(lines), v.zoomScroll+bodyH)
 	return strings.Join(lines[v.zoomScroll:end], "\n")
+}
+
+func dashboardTileSettingDropLine(st *tileRenderState, width int) string {
+	if len(st.entry.Tile.SettingDrops) == 0 {
+		return ""
+	}
+	const maxPaths = 3
+	visible := min(len(st.entry.Tile.SettingDrops), maxPaths)
+	paths := make([]string, 0, visible+1)
+	for _, path := range st.entry.Tile.SettingDrops[:visible] {
+		paths = append(paths, strings.Join(strings.Fields(catalog.SafeText(path)), " "))
+	}
+	const prefix = " settings unreadable: "
+	remaining := len(st.entry.Tile.SettingDrops) - len(paths)
+	suffix := ""
+	if remaining > 0 {
+		suffix = fmt.Sprintf(", +%d more", remaining)
+	}
+	pathWidth := width - ansi.StringWidth(prefix) - ansi.StringWidth(suffix)
+	if pathWidth < 1 {
+		return theme.Dim.Render(ansi.Truncate(prefix+suffix, max(1, width), "…"))
+	}
+	pathList := ansi.Truncate(strings.Join(paths, ", "), pathWidth, "…")
+	return theme.Dim.Render(prefix + pathList + suffix)
 }
 
 func dashboardTileTitle(entry catalog.DashboardTileEntry) string {

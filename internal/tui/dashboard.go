@@ -136,7 +136,7 @@ func (v *dashboardView) Refresh() tea.Cmd {
 		if v.doc != nil {
 			v.invalidateTileQueries()
 			for _, vs := range v.vars {
-				if vs.def.Type == "query" && !vs.pinnedDefault() {
+				if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() {
 					vs.resolved = false
 					vs.loading = false
 					vs.err = nil
@@ -162,7 +162,7 @@ func (v *dashboardView) Refresh() tea.Cmd {
 	v.beginGeneration()
 	hasPendingVariable := false
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && !vs.pinnedDefault() && vs.loading {
+		if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() && vs.loading {
 			vs.loading = false
 			vs.resolved = false
 			vs.err = nil
@@ -172,7 +172,7 @@ func (v *dashboardView) Refresh() tea.Cmd {
 	v.resetDirtyQueryVariables(dirtyVariables)
 	v.invalidateTilesForDirtyVariables(dirtyVariables)
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && !vs.pinnedDefault() && !vs.resolved {
+		if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() && !vs.resolved {
 			hasPendingVariable = true
 		}
 	}
@@ -191,7 +191,7 @@ func (v *dashboardView) SetTimeframe(tf catalog.Timeframe) tea.Cmd {
 		if v.doc != nil {
 			v.invalidateTileQueries()
 			for _, vs := range v.vars {
-				if vs.def.Type == "query" && !vs.pinnedDefault() {
+				if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() {
 					vs.resolved = false
 					vs.loading = false
 					vs.err = nil

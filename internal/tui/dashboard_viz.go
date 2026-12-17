@@ -53,6 +53,18 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 	if maxLines < 1 {
 		maxLines = 1
 	}
+	if st.err != nil {
+		errLines := strings.Split(wrap(catalog.SafeText(st.err.Error()), width-2), "\n")
+		out := make([]string, 0, len(errLines))
+		for i, line := range errLines {
+			prefix := "  "
+			if i == 0 {
+				prefix = "✗ "
+			}
+			out = append(out, theme.Error.Render(prefix+line))
+		}
+		return fitDashboardLines(out, width, maxLines)
+	}
 
 	switch st.entry.Tile.Type {
 	case "markdown":
@@ -79,18 +91,6 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 	case "data":
 		if st.loading {
 			return fitDashboardLines([]string{theme.Spinner.Render(theme.Spin() + " running query…")}, width, maxLines)
-		}
-		if st.err != nil {
-			errLines := strings.Split(wrap(catalog.SafeText(st.err.Error()), width-2), "\n")
-			out := make([]string, 0, len(errLines))
-			for i, l := range errLines {
-				prefix := "  "
-				if i == 0 {
-					prefix = "✗ "
-				}
-				out = append(out, theme.Error.Render(prefix+l))
-			}
-			return fitDashboardLines(out, width, maxLines)
 		}
 		if !st.hasLoaded {
 			label := "scroll or zoom to load"

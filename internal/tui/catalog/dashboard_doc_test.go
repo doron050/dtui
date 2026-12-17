@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -165,6 +166,78 @@ func TestDashboardValueBoundariesAutoKeepsFixedMaximum(t *testing.T) {
 	}
 }
 
+func TestDashboardVariableDefaultValueKeepsSupportedShapes(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"variables": [
+			{"key":"Single","type":"text","defaultValue":"one"},
+			{"key":"Multiple","type":"text","defaultValue":["one","two"]}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if got, want := doc.Variables[0].DefaultValue, (DashboardValue{"one"}); !slices.Equal(got, want) {
+		t.Errorf("string defaultValue = %v, want %v", got, want)
+	}
+	if got, want := doc.Variables[1].DefaultValue, (DashboardValue{"one", "two"}); !slices.Equal(got, want) {
+		t.Errorf("string-array defaultValue = %v, want %v", got, want)
+	}
+}
+
+func TestDashboardSegmentVariableKeepsSupportedValueShapes(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles":{"1":{"segments":{"tileSegmentsEnabled":true,"tileSegments":[
+			{"id":"segment","variables":[
+				{"name":"single","values":"one"},
+				{"name":"multiple","values":["one","two"]}
+			]}
+		]}}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	tile := doc.Tiles["1"]
+	if tile.DecodeErr != "" {
+		t.Fatalf("tile decode error = %q", tile.DecodeErr)
+	}
+	variables := tile.Segments.Value[0].Variables
+	if len(variables) != 2 ||
+		!slices.Equal(variables[0].Values, []string{"one"}) ||
+		!slices.Equal(variables[1].Values, []string{"one", "two"}) {
+		t.Errorf("segment variables = %+v, want string and string-array values", variables)
+	}
+}
+
+func TestDashboardSegmentVariableInvalidQueryFieldsBlockTile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "name",
+			raw:  `{"id":"segment","variables":[{"name":5,"values":"one"}]}`,
+			want: "segments.tileSegments[0].variables[0].name: want string, got number",
+		},
+		{
+			name: "values",
+			raw:  `{"id":"segment","variables":[{"name":"field","values":5}]}`,
+			want: "segments.tileSegments[0].variables[0].values: want string or array, got number",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"tiles":{"1":{"segments":{"tileSegmentsEnabled":true,"tileSegments":[` + tc.raw + `]}}}}`
+			doc, err := ParseDashboardDoc([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseDashboardDoc: %v", err)
+			}
+			if got := doc.Tiles["1"].DecodeErr; got != tc.want {
+				t.Errorf("tile decode error = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDashboardLayoutRoundsFractionalCoordinatesAndIgnoresNonNumbers(t *testing.T) {
 	doc, err := ParseDashboardDoc([]byte(`{
 		"tiles": {"1": {"type": "markdown"}},
@@ -175,6 +248,22 @@ func TestDashboardLayoutRoundsFractionalCoordinatesAndIgnoresNonNumbers(t *testi
 	}
 	if got, want := doc.Layouts["1"], (DashboardLayout{X: 2, Y: -2, W: 2, H: 0}); got != want {
 		t.Errorf("layout = %+v, want %+v", got, want)
+	}
+}
+
+func TestDashboardLayoutRejectsExtremeFloatsBeforeNormalization(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles":{"1":{"type":"markdown"}},
+		"layouts":{"1":{"x":1e300,"y":-1e300,"w":1e300,"h":1e300}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if got, want := doc.Layouts["1"], (DashboardLayout{}); got != want {
+		t.Errorf("decoded layout = %+v, want missing coordinates %+v", got, want)
+	}
+	if got, want := doc.OrderedTiles()[0].Layout, (DashboardLayout{W: DashboardGridCols, H: 6}); got != want {
+		t.Errorf("normalized layout = %+v, want %+v", got, want)
 	}
 }
 
@@ -238,7 +327,12 @@ func TestParseDashboardDocSkipsNonObjectTiles(t *testing.T) {
 
 func TestParseDashboardDocSkipsNonObjectVariables(t *testing.T) {
 	doc, err := ParseDashboardDoc([]byte(`{
-		"variables": [5, {"key": "kept", "type": "text", "input": "synthetic"}]
+		"variables": [
+			5,
+			{"type":"text","input":"missing-key"},
+			{"key":5,"type":"text","input":"invalid-key"},
+			{"key": "kept", "type": "text", "input": "synthetic"}
+		]
 	}`))
 	if err != nil {
 		t.Fatalf("ParseDashboardDoc: %v", err)
@@ -287,10 +381,10 @@ func TestDashboardThresholdListKeepsSiblingEntriesOnBadElement(t *testing.T) {
 		t.Fatalf("ParseDashboardDoc: %v", err)
 	}
 	thresholds := doc.Tiles["1"].VisualizationSettings.Thresholds
-	if len(thresholds) != 3 {
-		t.Fatalf("threshold count = %d, want 3: %+v", len(thresholds), thresholds)
+	if len(thresholds) != 2 {
+		t.Fatalf("threshold count = %d, want 2: %+v", len(thresholds), thresholds)
 	}
-	if thresholds[0].Field != "first" || thresholds[1].Field != "" || thresholds[2].Field != "last" {
+	if thresholds[0].Field != "first" || thresholds[1].Field != "last" {
 		t.Errorf("thresholds = %+v", thresholds)
 	}
 }
@@ -337,7 +431,7 @@ func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
 		{json: "{}", value: map[string]any{}},
 		{json: `{"k":[1]}`, value: map[string]any{"k": []any{float64(1)}}},
 	}
-	errors := make(chan error, len(paths)*len(replacements))
+	errors := make(chan error, len(paths)*len(replacements)*2)
 	jobs := make(chan dashboardDriftPath, 2*runtime.GOMAXPROCS(0))
 	workers := min(8, runtime.GOMAXPROCS(0))
 	var wait sync.WaitGroup
@@ -346,8 +440,8 @@ func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			for testCase := range jobs {
-				compact := compactDashboardFixture(root, testCase.tokens, nil)
 				for _, replacement := range replacements {
+					compact := compactDashboardFixture(root, testCase.tokens)
 					compact = setDashboardPath(compact, root, testCase.tokens, replacement.value).(map[string]any)
 					mutated, marshalErr := json.Marshal(compact)
 					if marshalErr != nil {
@@ -356,11 +450,16 @@ func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
 					}
 					doc, parseErr := ParseDashboardDoc(mutated)
 					if parseErr != nil {
-						errors <- fmt.Errorf("%s=%s: ParseDashboardDoc: %w", testCase.path, replacement.json, parseErr)
+						if !allowedDashboardDriftError(parseErr) {
+							errors <- fmt.Errorf("%s=%s: unexpected ParseDashboardDoc error: %w", testCase.path, replacement.json, parseErr)
+						}
 						continue
 					}
 					if len(doc.Tiles) != len(tiles) {
 						errors <- fmt.Errorf("%s=%s: tile count = %d, want %d", testCase.path, replacement.json, len(doc.Tiles), len(tiles))
+					}
+					if err := assertDashboardQueryDriftUsed(doc, compact, testCase); err != nil {
+						errors <- fmt.Errorf("%s=%s: %w", testCase.path, replacement.json, err)
 					}
 				}
 			}
@@ -376,6 +475,214 @@ func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
 		t.Fatal(testErr)
 	}
 	t.Logf("validated %d dashboard JSON paths with %d type substitutions each", len(paths), len(replacements))
+}
+
+func allowedDashboardDriftError(err error) bool {
+	message := err.Error()
+	for _, path := range []string{
+		"settings:",
+		"settings.defaultTimeframe",
+		"settings.defaultSegments",
+		"baseQueries",
+		"content.baseQueries",
+	} {
+		if strings.Contains(message, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func assertDashboardQueryDriftUsed(doc *DashboardDoc, mutated map[string]any, testCase dashboardDriftPath) error {
+	tokens := testCase.tokens
+	if len(tokens) >= 3 && tokens[0] == "tiles" {
+		tileID, ok := tokens[1].(string)
+		if !ok {
+			return nil
+		}
+		field, ok := tokens[2].(string)
+		if !ok {
+			return nil
+		}
+		queryField := field == "type" || field == "query" || field == "input" ||
+			field == "baseQueryKey" || field == "timeframe" || field == "segments" ||
+			field == "querySettings" && len(tokens) == 3 ||
+			field == "querySettings" && len(tokens) > 3 && (tokens[3] == "maxResultRecords" || tokens[3] == "defaultScanLimitGbytes")
+		if !queryField {
+			return nil
+		}
+		tile, ok := doc.Tiles[tileID]
+		if !ok {
+			return fmt.Errorf("query-affecting tile disappeared")
+		}
+		if tile.DecodeErr != "" {
+			return nil
+		}
+		rawValue, err := json.Marshal(dashboardValueAt(mutated, tokens[:3]))
+		if err != nil {
+			return err
+		}
+		switch field {
+		case "type", "query", "input", "baseQueryKey":
+			var expected string
+			if err := json.Unmarshal(rawValue, &expected); err != nil {
+				return fmt.Errorf("%s decoded without a tile error", field)
+			}
+			var got string
+			switch field {
+			case "type":
+				got = tile.Type
+			case "query":
+				got = tile.Query
+			case "input":
+				got = tile.Input
+			case "baseQueryKey":
+				got = tile.BaseQueryKey
+			}
+			if got != expected {
+				return fmt.Errorf("%s = %q, want decoded value %q", field, got, expected)
+			}
+			if field == "query" && !strings.Contains(doc.QueryForTile(tile), expected) {
+				return fmt.Errorf("tile DQL does not use decoded query %q", expected)
+			}
+		case "querySettings":
+			var expected DashboardQuerySettings
+			if err := json.Unmarshal(rawValue, &expected); err != nil {
+				return fmt.Errorf("querySettings decoded without a tile error")
+			}
+			if tile.QuerySettings != expected {
+				return fmt.Errorf("querySettings = %+v, want decoded value %+v", tile.QuerySettings, expected)
+			}
+		case "timeframe":
+			var expected DashboardTileTimeframe
+			if err := json.Unmarshal(rawValue, &expected); err != nil {
+				return fmt.Errorf("timeframe decoded without a tile error")
+			}
+			if tile.Timeframe == nil || *tile.Timeframe != expected {
+				return fmt.Errorf("timeframe = %+v, want decoded value %+v", tile.Timeframe, expected)
+			}
+		case "segments":
+			var expected DashboardTileSegments
+			if err := json.Unmarshal(rawValue, &expected); err != nil {
+				return fmt.Errorf("segments decoded without a tile error")
+			}
+			if !reflect.DeepEqual(tile.Segments, expected) {
+				return fmt.Errorf("segments = %+v, want decoded value %+v", tile.Segments, expected)
+			}
+		}
+		return nil
+	}
+	if len(tokens) >= 2 && tokens[0] == "variables" {
+		if len(tokens) < 3 {
+			return nil
+		}
+		index, ok := tokens[1].(int)
+		if !ok || index < 0 {
+			return nil
+		}
+		field, ok := tokens[2].(string)
+		if !ok {
+			return nil
+		}
+		switch field {
+		case "key", "type", "input", "multiple", "defaultValue":
+		default:
+			return nil
+		}
+		rawValue, err := json.Marshal(dashboardValueAt(mutated, tokens[:2]))
+		if err != nil {
+			return err
+		}
+		var expected DashboardVariable
+		if err := json.Unmarshal(rawValue, &expected); err != nil {
+			return fmt.Errorf("variable field decoded without a variable error")
+		}
+		if expected.Skip {
+			if field == "key" {
+				return nil
+			}
+			return fmt.Errorf("%s caused a variable to be skipped", field)
+		}
+		if index >= len(doc.Variables) {
+			return fmt.Errorf("query-affecting variable disappeared")
+		}
+		got := doc.Variables[index]
+		if got.DecodeErr != expected.DecodeErr {
+			return fmt.Errorf("variable decode error = %q, want %q", got.DecodeErr, expected.DecodeErr)
+		}
+		if got.DecodeErr != "" {
+			return nil
+		}
+		if got.Key != expected.Key || got.Type != expected.Type || got.Input != expected.Input ||
+			!reflect.DeepEqual(got.Multiple, expected.Multiple) || !reflect.DeepEqual(got.DefaultValue, expected.DefaultValue) {
+			return fmt.Errorf("variable query fields differ from decoded values")
+		}
+		return nil
+	}
+	if len(tokens) >= 1 && tokens[0] == "baseQueries" || len(tokens) >= 2 && tokens[0] == "content" && tokens[1] == "baseQueries" {
+		return assertDashboardBaseQueriesMatch(doc, mutated, tokens)
+	}
+	if len(tokens) >= 2 && tokens[0] == "settings" &&
+		(tokens[1] == "defaultTimeframe" || tokens[1] == "defaultSegments") {
+		var expected DashboardSettings
+		rawSettings, err := json.Marshal(dashboardValueAt(mutated, []any{"settings"}))
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(rawSettings, &expected); err != nil {
+			return fmt.Errorf("settings decoded without a document error")
+		}
+		if !reflect.DeepEqual(doc.Settings, expected) {
+			return fmt.Errorf("document settings differ from decoded values")
+		}
+	}
+	return nil
+}
+
+func assertDashboardBaseQueriesMatch(doc *DashboardDoc, mutated map[string]any, tokens []any) error {
+	basePath := []any{"baseQueries"}
+	if tokens[0] == "content" {
+		basePath = []any{"content", "baseQueries"}
+	}
+	rawQueries, err := json.Marshal(dashboardValueAt(mutated, basePath))
+	if err != nil {
+		return err
+	}
+	var expected []DashboardBaseQuery
+	if err := json.Unmarshal(rawQueries, &expected); err != nil {
+		return fmt.Errorf("base queries decoded without a document error")
+	}
+	actual := doc.BaseQueries
+	if tokens[0] == "content" {
+		actual = doc.Content.BaseQueries
+	}
+	if !reflect.DeepEqual(actual, expected) {
+		return fmt.Errorf("base queries differ from decoded values")
+	}
+	return nil
+}
+
+func dashboardValueAt(root any, tokens []any) any {
+	value := root
+	for _, token := range tokens {
+		switch typed := value.(type) {
+		case map[string]any:
+			key, ok := token.(string)
+			if !ok {
+				return nil
+			}
+			value = typed[key]
+		case []any:
+			index, ok := token.(int)
+			if !ok || index < 0 || index >= len(typed) {
+				return nil
+			}
+			value = typed[index]
+		default:
+			return nil
+		}
+	}
+	return value
 }
 
 type dashboardDriftPath struct {
@@ -447,38 +754,126 @@ func dashboardDriftPaths(root map[string]any) []dashboardDriftPath {
 	if settings, ok := root["settings"]; ok {
 		collect("settings", []any{"settings"}, settings)
 	}
+	if queries, ok := root["baseQueries"]; ok {
+		collect("baseQueries", []any{"baseQueries"}, queries)
+	}
+	if content, ok := root["content"].(map[string]any); ok {
+		if queries, ok := content["baseQueries"]; ok {
+			collect("content.baseQueries", []any{"content", "baseQueries"}, queries)
+		}
+	}
 	sort.Slice(paths, func(i, j int) bool {
 		return paths[i].path < paths[j].path
 	})
 	return paths
 }
 
-func compactDashboardFixture(root map[string]any, tokens []any, replacement any) map[string]any {
+func compactDashboardFixture(root map[string]any, tokens []any) map[string]any {
 	tiles := root["tiles"].(map[string]any)
 	compactTiles := make(map[string]any, len(tiles))
-	for id := range tiles {
-		compactTiles[id] = map[string]any{}
+	targetTileID := ""
+	if len(tokens) >= 2 && tokens[0] == "tiles" {
+		targetTileID, _ = tokens[1].(string)
+	}
+	for id, tile := range tiles {
+		if id == targetTileID {
+			compactTiles[id] = cloneDashboardValue(tile)
+		} else {
+			compactTiles[id] = map[string]any{}
+		}
 	}
 	layouts, _ := root["layouts"].(map[string]any)
 	compactLayouts := make(map[string]any, len(layouts))
-	for id := range layouts {
-		compactLayouts[id] = map[string]any{}
+	targetLayoutID := ""
+	if len(tokens) >= 2 && tokens[0] == "layouts" {
+		targetLayoutID, _ = tokens[1].(string)
+	}
+	for id, layout := range layouts {
+		if id == targetLayoutID {
+			compactLayouts[id] = cloneDashboardValue(layout)
+		} else {
+			compactLayouts[id] = map[string]any{}
+		}
 	}
 	variables, _ := root["variables"].([]any)
-	compactVariables := make([]any, len(variables))
-	for index := range compactVariables {
-		compactVariables[index] = map[string]any{}
-	}
+	compactVariables := cloneDashboardValue(variables)
 	compact := map[string]any{
 		"version":   root["version"],
 		"tiles":     compactTiles,
 		"layouts":   compactLayouts,
 		"variables": compactVariables,
-		"settings":  map[string]any{},
+		"settings":  cloneDashboardValue(root["settings"]),
 	}
-	return setDashboardPath(compact, root, tokens, replacement).(map[string]any)
+	if value, ok := root["baseQueries"]; ok {
+		compact["baseQueries"] = cloneDashboardValue(value)
+	}
+	if value, ok := root["content"]; ok {
+		compact["content"] = cloneDashboardValue(value)
+	}
+	return compact
 }
 
+func cloneDashboardValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		cloned := make(map[string]any, len(typed))
+		for key, child := range typed {
+			cloned[key] = cloneDashboardValue(child)
+		}
+		return cloned
+	case []any:
+		cloned := make([]any, len(typed))
+		for index, child := range typed {
+			cloned[index] = cloneDashboardValue(child)
+		}
+		return cloned
+	default:
+		return typed
+	}
+}
+
+func BenchmarkParseDashboardGallery(b *testing.B) {
+	raw, err := os.ReadFile("../testdata/dashboard-gallery.json")
+	if err != nil {
+		b.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		b.Fatal(err)
+	}
+	driftedRoot := cloneDashboardValue(root).(map[string]any)
+	for _, tileValue := range driftedRoot["tiles"].(map[string]any) {
+		tile := tileValue.(map[string]any)
+		tile["visualizationSettings"] = []any{[]any{"a"}}
+	}
+	for id := range driftedRoot["layouts"].(map[string]any) {
+		driftedRoot["layouts"].(map[string]any)[id] = map[string]any{
+			"x": 216.578125, "y": "x", "w": true, "h": 1e300,
+		}
+	}
+	drifted, err := json.Marshal(driftedRoot)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	for _, fixture := range []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "valid", raw: raw},
+		{name: "drifted", raw: drifted},
+	} {
+		b.Run(fixture.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(fixture.raw)))
+			for range b.N {
+				if _, err := ParseDashboardDoc(fixture.raw); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
 func setDashboardPath(destination, source any, tokens []any, replacement any) any {
 	if len(tokens) == 0 {
 		return replacement

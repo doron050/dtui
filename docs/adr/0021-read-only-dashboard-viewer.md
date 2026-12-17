@@ -86,8 +86,14 @@ remains tolerant: documents with versions outside this range are parsed
 best-effort rather than rejected, and the viewer shows a visible notice that
 the schema is outside the supported range. Per-tile versions such as
 `queryConfig.version` are independent of the document version.
-Optional web-only presentation settings decode fail-soft: a setting with an
-unexpected JSON type is ignored rather than causing the document to fail.
+Tile type, query, input, base-query key, query settings, timeframe, and
+segments, together with document default timeframes and segments, base-query
+keys and queries, and variable key/type/input/multiple/default values are
+query-affecting and decoded strictly. An unreadable tile is blocked; an
+unreadable variable is marked and blocks dependent tiles; unreadable document
+defaults or base queries fail document parsing. Presentation-only settings
+decode fail-soft, and dropped tile settings are counted in a compact header
+notice only for supported document versions.
 
 This decision supersedes the dashboard-tile-rendering clause in
 [ADR-0014](0014-breadth-not-depth.md) and the corresponding vision and design

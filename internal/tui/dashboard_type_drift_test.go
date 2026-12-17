@@ -105,18 +105,11 @@ func dashboardGalleryWithTypeDrift(t *testing.T, raw []byte, replacement any) []
 	}
 	for _, tileValue := range root["tiles"].(map[string]any) {
 		tile := tileValue.(map[string]any)
-		for field := range tile {
-			tile[field] = replacement
-		}
+		tile["visualizationSettings"] = replacement
 	}
 	for id := range root["layouts"].(map[string]any) {
 		root["layouts"].(map[string]any)[id] = replacement
 	}
-	variables := root["variables"].([]any)
-	for index := range variables {
-		variables[index] = replacement
-	}
-	root["settings"] = replacement
 	drifted, err := json.Marshal(root)
 	if err != nil {
 		t.Fatal(err)
