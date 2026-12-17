@@ -1521,6 +1521,9 @@ func TestResolveDashboardColorBounded(t *testing.T) {
 	}{
 		{name: "nested fallback", color: "var(--a, var(--b, #ff0000))", want: "#ff0000"},
 		{name: "missing fallback", color: "var(--missing)", want: ""},
+		{name: "back-to-back variables", color: "var(--a, #111111) var(--b, #ff0000)", want: ""},
+		{name: "trailing text", color: "var(--a, #ff0000) trailing", want: ""},
+		{name: "trailing whitespace", color: "var(--a, #ff0000)  \t", want: "#ff0000"},
 		{name: "depth nine", color: depthNine, want: ""},
 		{name: "length over limit", color: strings.Repeat("x", 257), want: ""},
 		{name: "unbalanced long input", color: longMalformed, want: ""},

@@ -162,8 +162,6 @@ func ResolveDashboardColor(color string) string {
 	}
 	frames := make([]frame, 0, 8)
 	parenthesisDepth := 0
-	resolved := ""
-	outerEnd := -1
 	for index := 0; index < len(color); {
 		if dashboardVarFunctionAt(color, index) {
 			if len(frames) == 8 {
@@ -209,21 +207,18 @@ func ResolveDashboardColor(color string) string {
 				}
 				frames = frames[:len(frames)-1]
 				if len(frames) == 0 {
-					resolved = fallback
-					outerEnd = index + 1
-				} else {
-					frames[len(frames)-1].nestedFallback = fallback
+					if strings.TrimSpace(color[index+1:]) != "" {
+						return ""
+					}
+					return strings.TrimSpace(fallback)
 				}
+				frames[len(frames)-1].nestedFallback = fallback
 			}
 			parenthesisDepth--
 		}
 		index++
 	}
-	if len(frames) != 0 || parenthesisDepth != 0 || outerEnd < 0 ||
-		strings.TrimSpace(color[outerEnd:]) != "" {
-		return ""
-	}
-	return strings.TrimSpace(resolved)
+	return ""
 }
 
 func dashboardVarFunctionAt(value string, index int) bool {
