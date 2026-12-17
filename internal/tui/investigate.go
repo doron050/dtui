@@ -252,7 +252,7 @@ func (p *investigationPicker) Hints() []keyHint {
 			hints = append([]keyHint{{"enter", "open " + p.target().label}}, hints...)
 		}
 	}
-	if p.folder != "" && p.target().folderKey != "" {
+	if layout.targets != "" && p.folder != "" && p.target().folderKey != "" {
 		hints = append(hints, keyHint{"f", "toggle folder"})
 	}
 	if p.withDQL != "" {
@@ -288,7 +288,7 @@ func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 		p.selectTarget(key)
 		return status("")
 	case "f":
-		if p.folder != "" && p.target().folderKey != "" {
+		if layout.targets != "" && p.folder != "" && p.target().folderKey != "" {
 			p.promptOnly = !p.promptOnly
 		}
 	case "enter":

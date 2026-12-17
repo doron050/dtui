@@ -313,13 +313,26 @@ func TestInvestigationNarrowTerminalBlocksSharing(t *testing.T) {
 
 func TestInvestigationOneLinePreviewCanBeReviewedAndCopied(t *testing.T) {
 	a := testApp(t, "traces")
+	a.opts.LaunchDir = t.TempDir()
 	seedRows(t, a, []map[string]any{{"trace.id": "test-trace"}})
 	prompt := assertInvestigation(t, a, "test-trace")
 	p := overlayAs[*investigationPicker](t, a)
+	if !strings.Contains(ansi.Strip(a.View()), "f toggle folder") {
+		t.Fatal("expected folder toggle in the full preview")
+	}
 	a.Update(tea.WindowSizeMsg{Width: 24, Height: 12})
 	frame := ansi.Strip(a.View())
 	if !strings.Contains(frame, "Prompt lines 1–1 of ") || !strings.Contains(frame, "copy prompt") {
 		t.Fatalf("expected a one-line preview with copy available:\n%s", frame)
+	}
+	for _, hint := range p.Hints() {
+		if hint.Key == "f" {
+			t.Error("compact preview advertises a folder toggle")
+		}
+	}
+	press(a, key("f"))
+	if p.promptOnly {
+		t.Error("f changed the folder setting from the compact preview")
 	}
 	var copied string
 	p.copyPrompt = func(s string) { copied = s }
