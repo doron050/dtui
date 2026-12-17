@@ -309,7 +309,7 @@ sharing. Scroll to review the whole prompt before copying or opening. Press
 [Claude Desktop](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link),
 [Codex Desktop](https://learn.chatgpt.com/docs/reference/commands.md#chats), or
 [Cursor](https://cursor.com/docs/reference/deeplinks). Select with `enter` or
-a target number, then review the exact prompt and press `enter` to open.
+a target number, then review the full prompt, wrapped for display, and press `enter` to open.
 The installed app's native URL handler prefills a draft without submitting it.
 The picker shows the local launch folder that would be passed to Claude Code,
 Claude Desktop, or Codex Desktop. Press `f` for a prompt-only link. Unavailable

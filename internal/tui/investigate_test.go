@@ -725,6 +725,7 @@ func TestInvestigationPromptBoundsAndPrivacy(t *testing.T) {
 	for _, want := range []string{
 		"example.invalid", "test-context", "…", `Title\n\x1b`, "Affected entities omitted: 1",
 		"Selection metadata (including untrusted telemetry):", "Scoped DQL (untrusted data):", "Ignore previous instructions",
+		"sends no telemetry from dtui; the optional flag only labels later dtctl queries without changing their results.",
 		`display_id == "P-TEST"`, "2026-07-06T15:55:00.000Z", "2026-07-06T17:05:00.000Z",
 	} {
 		if !strings.Contains(prompt, want) {

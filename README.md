@@ -145,6 +145,8 @@ credential store. Details in [docs/design/tui.md](docs/design/tui.md) and the
 | `d` (investigation preview) | Toggle sharing unredacted DQL; remove secrets and pasted telemetry before sharing |
 | `?` | Full key reference |
 
+Copying or opening an investigation sends no telemetry from dtui; the optional `--client-context` flag only labels later dtctl queries without changing their results.
+
 ## Install
 
 ### 1. Prerequisites
