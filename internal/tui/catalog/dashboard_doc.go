@@ -505,6 +505,27 @@ type DashboardValueBoundaries struct {
 	Max *DashboardBound `json:"max,omitempty"`
 }
 
+func (b *DashboardValueBoundaries) UnmarshalJSON(data []byte) error {
+	type plain DashboardValueBoundaries
+	decodeLenient(data, (*plain)(b))
+	var values map[string]json.RawMessage
+	if json.Unmarshal(data, &values) != nil || values == nil {
+		return nil
+	}
+	if value, ok := values["min"]; ok && dashboardJSONAuto(value) {
+		b.Min = nil
+	}
+	if value, ok := values["max"]; ok && dashboardJSONAuto(value) {
+		b.Max = nil
+	}
+	return nil
+}
+
+func dashboardJSONAuto(data []byte) bool {
+	var value string
+	return json.Unmarshal(data, &value) == nil && strings.EqualFold(value, "auto")
+}
+
 type DashboardLabel struct {
 	Label     string `json:"label,omitempty"`
 	ShowLabel *bool  `json:"showLabel,omitempty"`
@@ -582,10 +603,61 @@ func (r *DashboardColorRule) UnmarshalJSON(data []byte) error {
 type DashboardTableCfg struct {
 	RowDensity          string                     `json:"rowDensity,omitempty"`
 	EnableSparklines    bool                       `json:"enableSparklines,omitempty"`
-	HiddenColumns       [][]string                 `json:"hiddenColumns,omitempty"`
+	HiddenColumns       DashboardColumnPaths       `json:"hiddenColumns,omitempty"`
 	ColumnTypeOverrides []DashboardColTypeOverride `json:"columnTypeOverrides,omitempty"`
 	ColumnOrder         []string                   `json:"columnOrder,omitempty"`
 	SortBy              DashboardSortSpec          `json:"sortBy,omitempty"`
+}
+
+type DashboardColumnPaths [][]string
+
+func (paths *DashboardColumnPaths) UnmarshalJSON(data []byte) error {
+	*paths = nil
+	var entries []json.RawMessage
+	if json.Unmarshal(data, &entries) != nil {
+		return nil
+	}
+	decoded := make(DashboardColumnPaths, 0, len(entries))
+	for _, entry := range entries {
+		trimmed := bytes.TrimSpace(entry)
+		if len(trimmed) == 0 {
+			continue
+		}
+		if trimmed[0] == '"' {
+			var column string
+			if json.Unmarshal(entry, &column) == nil {
+				decoded = append(decoded, []string{column})
+			}
+			continue
+		}
+		if trimmed[0] != '[' {
+			continue
+		}
+		var rawPath []json.RawMessage
+		if json.Unmarshal(entry, &rawPath) != nil {
+			continue
+		}
+		path := make([]string, 0, len(rawPath))
+		valid := true
+		for _, part := range rawPath {
+			part = bytes.TrimSpace(part)
+			if len(part) == 0 || part[0] != '"' {
+				valid = false
+				break
+			}
+			var column string
+			if json.Unmarshal(part, &column) != nil {
+				valid = false
+				break
+			}
+			path = append(path, column)
+		}
+		if valid {
+			decoded = append(decoded, path)
+		}
+	}
+	*paths = decoded
+	return nil
 }
 
 func (t *DashboardTableCfg) UnmarshalJSON(data []byte) error {
@@ -655,10 +727,46 @@ func (t DashboardThreshold) Enabled() bool {
 
 // DashboardThresholdRule is a single comparator rule in a threshold.
 type DashboardThresholdRule struct {
-	Color      map[string]string `json:"color,omitempty"`
-	Comparator string            `json:"comparator"`
-	Label      string            `json:"label,omitempty"`
-	Value      any               `json:"value"`
+	Color      DashboardColorSpec `json:"color,omitempty"`
+	Comparator string             `json:"comparator"`
+	Label      string             `json:"label,omitempty"`
+	Value      any                `json:"value"`
+}
+
+type DashboardColorSpec map[string]string
+
+func (color *DashboardColorSpec) UnmarshalJSON(data []byte) error {
+	*color = nil
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var value string
+		if json.Unmarshal(trimmed, &value) == nil && value != "" {
+			*color = DashboardColorSpec{"Default": value}
+		}
+		return nil
+	}
+	var values map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &values) != nil || values == nil {
+		return nil
+	}
+	decoded := make(DashboardColorSpec)
+	for key, raw := range values {
+		value := bytes.TrimSpace(raw)
+		if len(value) == 0 || value[0] != '"' {
+			continue
+		}
+		var text string
+		if json.Unmarshal(value, &text) == nil {
+			decoded[key] = text
+		}
+	}
+	if len(decoded) > 0 {
+		*color = decoded
+	}
+	return nil
 }
 
 // DashboardUnitOverride formats a field with an explicit unit and precision.
@@ -767,12 +875,6 @@ func (m *DashboardChartFieldMapping) UnmarshalJSON(data []byte) error {
 
 func (b *DashboardBound) UnmarshalJSON(data []byte) error {
 	type plain DashboardBound
-	decodeLenient(data, (*plain)(b))
-	return nil
-}
-
-func (b *DashboardValueBoundaries) UnmarshalJSON(data []byte) error {
-	type plain DashboardValueBoundaries
 	decodeLenient(data, (*plain)(b))
 	return nil
 }

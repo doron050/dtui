@@ -361,7 +361,7 @@ func TestDashboardThresholdOperatorBoundaries(t *testing.T) {
 	} {
 		rules := []DashboardThresholdRule{{
 			Comparator: tt.operator, Value: "5",
-			Color: map[string]string{"Default": "warning"},
+			Color: DashboardColorSpec{"Default": "warning"},
 		}}
 		got, ok := EvalThreshold(5, rules)
 		if ok != tt.want || (ok && got != "warn") {
@@ -371,7 +371,7 @@ func TestDashboardThresholdOperatorBoundaries(t *testing.T) {
 	}
 	if got, ok := EvalThreshold("ALERT", []DashboardThresholdRule{{
 		Comparator: "==", Value: "alert",
-		Color: map[string]string{"Default": "critical"},
+		Color: DashboardColorSpec{"Default": "critical"},
 	}}); !ok || got != "crit" {
 		t.Errorf("case-insensitive text threshold = (%q, %v)", got, ok)
 	}

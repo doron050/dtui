@@ -1144,7 +1144,7 @@ func TestDashboardTableWidthSortingAndRowLimitEdges(t *testing.T) {
 	}
 	vs := catalog.DashboardVizSettings{Table: &catalog.DashboardTableCfg{
 		ColumnOrder:   []string{"count", "service", "service", "missing"},
-		HiddenColumns: [][]string{{"hidden"}},
+		HiddenColumns: catalog.DashboardColumnPaths{{"hidden"}},
 		SortBy:        catalog.DashboardSortSpec{Field: "count", Direction: "descending"},
 	}}
 	columns := tableColumnsForTile(records, vs)

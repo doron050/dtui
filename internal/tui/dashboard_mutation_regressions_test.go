@@ -369,7 +369,7 @@ func TestDashboardTableAndMapHelpersAtBoundaries(t *testing.T) {
 		{"service": "beta", "count": "10", "other": "extra"},
 	}
 	cfg := &catalog.DashboardTableCfg{
-		HiddenColumns: [][]string{{"secret"}},
+		HiddenColumns: catalog.DashboardColumnPaths{{"secret"}},
 		ColumnOrder:   []string{`["count"]`, `["missing"]`, `["service"]`},
 	}
 	columns := tableColumnsForTile(records, catalog.DashboardVizSettings{Table: cfg})

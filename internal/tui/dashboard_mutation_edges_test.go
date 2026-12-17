@@ -687,6 +687,34 @@ func TestDashboardGridValueEdgesAndTableZoomColumns(t *testing.T) {
 	}
 }
 
+func TestDashboardTableRenderHidesFlatHiddenColumns(t *testing.T) {
+	doc, err := catalog.ParseDashboardDoc([]byte(`{
+		"tiles": {"1": {
+			"type": "data",
+			"visualization": "table",
+			"visualizationSettings": {"table": {"hiddenColumns": ["Status"]}}
+		}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: doc.Tiles["1"]},
+		records: []map[string]any{{
+			"Status":  "hidden-value",
+			"Service": "visible-value",
+		}},
+		hasLoaded: true,
+	}
+	rendered := ansi.Strip(strings.Join(renderTableTile(state, 60, 4, true), "\n"))
+	if strings.Contains(rendered, "STATUS") || strings.Contains(rendered, "hidden-value") {
+		t.Errorf("rendered table shows flat-hidden column: %q", rendered)
+	}
+	if !strings.Contains(rendered, "SERVICE") || !strings.Contains(rendered, "visible-value") {
+		t.Errorf("rendered table omits visible column: %q", rendered)
+	}
+}
+
 func TestDashboardVariablePickerKeyBoundaries(t *testing.T) {
 	multiple := true
 	env := &dashVarState{

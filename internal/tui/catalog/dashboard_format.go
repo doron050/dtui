@@ -134,6 +134,74 @@ func thresholdClass(colorSpec string) string {
 	case strings.Contains(low, "green"), strings.Contains(low, "ok"), strings.Contains(low, "good"),
 		strings.Contains(low, "#2a7453"), strings.Contains(low, "#4ea32a"):
 		return "ok"
+	}
+	r, g, b, ok := thresholdHexRGB(colorSpec)
+	if !ok {
+		return "accent"
+	}
+	return thresholdHSLClass(r, g, b)
+}
+
+func thresholdHexRGB(colorSpec string) (uint8, uint8, uint8, bool) {
+	color := strings.TrimSpace(colorSpec)
+	hash := strings.LastIndex(color, "#")
+	if hash < 0 {
+		return 0, 0, 0, false
+	}
+	digits := strings.TrimRight(color[hash+1:], ")")
+	if len(digits) == 3 {
+		red, errRed := strconv.ParseUint(digits[:1], 16, 8)
+		green, errGreen := strconv.ParseUint(digits[1:2], 16, 8)
+		blue, errBlue := strconv.ParseUint(digits[2:], 16, 8)
+		if errRed != nil || errGreen != nil || errBlue != nil {
+			return 0, 0, 0, false
+		}
+		return uint8(red * 17), uint8(green * 17), uint8(blue * 17), true
+	}
+	if len(digits) != 6 {
+		return 0, 0, 0, false
+	}
+	rgb, err := strconv.ParseUint(digits, 16, 24)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	return uint8(rgb >> 16), uint8(rgb >> 8), uint8(rgb), true
+}
+
+func thresholdHSLClass(r, g, b uint8) string {
+	red, green, blue := float64(r)/255, float64(g)/255, float64(b)/255
+	maxComponent := math.Max(red, math.Max(green, blue))
+	minComponent := math.Min(red, math.Min(green, blue))
+	delta := maxComponent - minComponent
+	lightness := (maxComponent + minComponent) / 2
+	saturation, hue := 0.0, 0.0
+	if delta > 0 {
+		saturation = delta / (1 - math.Abs(2*lightness-1))
+		switch maxComponent {
+		case red:
+			hue = math.Mod((green-blue)/delta, 6)
+		case green:
+			hue = (blue-red)/delta + 2
+		default:
+			hue = (red-green)/delta + 4
+		}
+		hue *= 60
+		if hue < 0 {
+			hue += 360
+		}
+	}
+	if saturation < 0.25 || lightness > 0.9 {
+		return "accent"
+	}
+	switch {
+	case hue < 15 || hue >= 345:
+		return "err"
+	case hue < 65:
+		return "warn"
+	case hue < 185:
+		return "ok"
+	case hue >= 270 && hue < 345:
+		return "crit"
 	default:
 		return "accent"
 	}

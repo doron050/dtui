@@ -107,6 +107,64 @@ func TestParseDashboardDocIgnoresWebOnlyTableSettings(t *testing.T) {
 	}
 }
 
+func TestDashboardThresholdColorDecodeVariants(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles": {"1": {"visualizationSettings": {"thresholds": [{
+			"field": "count",
+			"rules": [
+				{"comparator": ">", "value": 1, "color": "#C4233B"},
+				{"comparator": ">", "value": 2, "color": {"Default": "#E8C069", "Alternate": "#2F6863", "ignored": 5}}
+			]
+		}]}}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	rules := doc.Tiles["1"].VisualizationSettings.Thresholds[0].Rules
+	if len(rules) != 2 {
+		t.Fatalf("threshold rules = %d, want 2", len(rules))
+	}
+	if got := rules[0].Color["Default"]; got != "#C4233B" {
+		t.Errorf("string color Default = %q, want #C4233B", got)
+	}
+	if len(rules[1].Color) != 2 || rules[1].Color["Default"] != "#E8C069" || rules[1].Color["Alternate"] != "#2F6863" {
+		t.Errorf("object color = %v, want only its string-valued entries", rules[1].Color)
+	}
+}
+
+func TestDashboardColumnPathsDecodeMixedValues(t *testing.T) {
+	var table DashboardTableCfg
+	if err := json.Unmarshal([]byte(`{"hiddenColumns":["Status",["Service","name"],7,["ignored",5],["also-ignored",null]]}`), &table); err != nil {
+		t.Fatalf("unmarshal table settings: %v", err)
+	}
+	if len(table.HiddenColumns) != 2 ||
+		!slices.Equal(table.HiddenColumns[0], []string{"Status"}) ||
+		!slices.Equal(table.HiddenColumns[1], []string{"Service", "name"}) {
+		t.Errorf("hidden columns = %v, want [[Status] [Service name]]", table.HiddenColumns)
+	}
+}
+
+func TestDashboardValueBoundariesAutoKeepsFixedMaximum(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles": {"1": {"visualizationSettings": {
+			"valueBoundaries": {"min": "auto", "max": {"mode": "fixed", "value": 10}}
+		}}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	bounds := doc.Tiles["1"].VisualizationSettings.ValueBoundaries
+	if bounds == nil {
+		t.Fatal("value boundaries are nil")
+	}
+	if bounds.Min != nil {
+		t.Errorf("minimum = %+v, want nil for auto", bounds.Min)
+	}
+	if bounds.Max == nil || bounds.Max.Mode != "fixed" || bounds.Max.Value != float64(10) {
+		t.Errorf("maximum = %+v, want fixed 10", bounds.Max)
+	}
+}
+
 func TestDashboardLayoutRoundsFractionalCoordinatesAndIgnoresNonNumbers(t *testing.T) {
 	doc, err := ParseDashboardDoc([]byte(`{
 		"tiles": {"1": {"type": "markdown"}},
@@ -683,8 +741,8 @@ func TestParseTableColumnOrder(t *testing.T) {
 
 func TestEvalThreshold(t *testing.T) {
 	rules := []DashboardThresholdRule{
-		{Comparator: "=", Value: "CRITICAL", Color: map[string]string{"Default": "var(--dt-colors-charts-loglevel-emergency-default, #9033a3)"}},
-		{Comparator: "≥", Value: 10, Color: map[string]string{"Default": "var(--dt-colors-charts-categorical-color-12-default, #cd3741)"}},
+		{Comparator: "=", Value: "CRITICAL", Color: DashboardColorSpec{"Default": "var(--dt-colors-charts-loglevel-emergency-default, #9033a3)"}},
+		{Comparator: "≥", Value: 10, Color: DashboardColorSpec{"Default": "var(--dt-colors-charts-categorical-color-12-default, #cd3741)"}},
 	}
 	if cls, ok := EvalThreshold("CRITICAL", rules); !ok || cls != "crit" {
 		t.Errorf("EvalThreshold(CRITICAL) = (%q, %v), want (crit, true)", cls, ok)
@@ -694,6 +752,36 @@ func TestEvalThreshold(t *testing.T) {
 	}
 	if _, ok := EvalThreshold(2.0, rules); ok {
 		t.Errorf("EvalThreshold(2) should not match")
+	}
+}
+
+func TestThresholdClassUsesHSLForUnmappedHexColors(t *testing.T) {
+	for _, tc := range []struct {
+		color string
+		want  string
+	}{
+		{color: "#C4233B", want: "err"},
+		{color: "#8A0012", want: "err"},
+		{color: "#CD3741", want: "err"},
+		{color: "#E8C069", want: "warn"},
+		{color: "#ECA440", want: "warn"},
+		{color: "#F5B356", want: "warn"},
+		{color: "#CA8A2F", want: "warn"},
+		{color: "#2F6863", want: "ok"},
+		{color: "#48936F", want: "ok"},
+		{color: "#3E8E6A", want: "ok"},
+		{color: "#E2E3EC", want: "accent"},
+		{color: "#F4E8DE", want: "accent"},
+		{color: "#9033a3", want: "crit"},
+		{color: "#1F77B4", want: "accent"},
+		{color: "#abc", want: "accent"},
+		{color: "#zzz", want: "accent"},
+	} {
+		t.Run(tc.color, func(t *testing.T) {
+			if got := thresholdClass(tc.color); got != tc.want {
+				t.Errorf("thresholdClass(%q) = %q, want %q", tc.color, got, tc.want)
+			}
+		})
 	}
 }
 

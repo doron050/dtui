@@ -59,7 +59,7 @@ func TestDashboardSingleValueColorRulesAndViewNavigation(t *testing.T) {
 				Thresholds: []catalog.DashboardThreshold{{
 					Field: "errors",
 					Rules: []catalog.DashboardThresholdRule{{
-						Comparator: ">=", Value: 50, Color: map[string]string{"Default": "red"},
+						Comparator: ">=", Value: 50, Color: catalog.DashboardColorSpec{"Default": "red"},
 					}},
 				}},
 			},
