@@ -14,10 +14,22 @@ type DashboardDefaultTimeframe struct {
 	Value   DashboardTimeframeSpec `json:"value"`
 }
 
+func (t *DashboardDefaultTimeframe) UnmarshalJSON(data []byte) error {
+	type plain DashboardDefaultTimeframe
+	decodeLenient(data, (*plain)(t))
+	return nil
+}
+
 // DashboardTimeframeSpec holds raw from/to strings ("now()-7d", RFC3339, …).
 type DashboardTimeframeSpec struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+}
+
+func (t *DashboardTimeframeSpec) UnmarshalJSON(data []byte) error {
+	type plain DashboardTimeframeSpec
+	decodeLenient(data, (*plain)(t))
+	return nil
 }
 
 // DashboardTileTimeframe accepts both the wrapped current format and legacy

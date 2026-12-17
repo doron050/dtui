@@ -21,6 +21,12 @@ type DashboardVariable struct {
 	DefaultValue DashboardValue `json:"defaultValue,omitempty"`
 }
 
+func (v *DashboardVariable) UnmarshalJSON(data []byte) error {
+	type plain DashboardVariable
+	decodeLenient(data, (*plain)(v))
+	return nil
+}
+
 // IsVisible reports whether the variable should be shown in the variables bar.
 func (v DashboardVariable) IsVisible() bool {
 	return v.Visible == nil || *v.Visible

@@ -1,9 +1,11 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,14 +34,123 @@ type DashboardDoc struct {
 	Content     DashboardDocContent        `json:"content,omitempty"`
 }
 
+func (d *DashboardDoc) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil {
+		return fmt.Errorf("dashboard document must be a JSON object")
+	}
+	*d = DashboardDoc{}
+
+	if value, ok := raw["version"]; ok {
+		if err := json.Unmarshal(value, &d.Version); err != nil {
+			return err
+		}
+	}
+	if value, ok := raw["variables"]; ok {
+		if !dashboardJSONShape(value, '[') {
+			return fmt.Errorf("variables must be a JSON array")
+		}
+		var entries []json.RawMessage
+		if err := json.Unmarshal(value, &entries); err != nil {
+			return err
+		}
+		d.Variables = make([]DashboardVariable, 0, len(entries))
+		for _, entry := range entries {
+			var variable DashboardVariable
+			if err := json.Unmarshal(entry, &variable); err != nil {
+				return err
+			}
+			d.Variables = append(d.Variables, variable)
+		}
+	}
+	if value, ok := raw["tiles"]; ok {
+		if !dashboardJSONShape(value, '{') {
+			return fmt.Errorf("tiles must be a JSON object")
+		}
+		var entries map[string]json.RawMessage
+		if err := json.Unmarshal(value, &entries); err != nil {
+			return err
+		}
+		d.Tiles = make(map[string]DashboardTile, len(entries))
+		for id, entry := range entries {
+			if !dashboardJSONShape(entry, '{') {
+				continue
+			}
+			trimmed := bytes.TrimSpace(entry)
+			if len(trimmed) == 2 && trimmed[0] == '{' && trimmed[1] == '}' {
+				d.Tiles[id] = DashboardTile{}
+				continue
+			}
+			var tile DashboardTile
+			if err := json.Unmarshal(entry, &tile); err != nil {
+				return err
+			}
+			d.Tiles[id] = tile
+		}
+	}
+	if value, ok := raw["layouts"]; ok {
+		if !dashboardJSONShape(value, '{') {
+			return fmt.Errorf("layouts must be a JSON object")
+		}
+		var entries map[string]json.RawMessage
+		if err := json.Unmarshal(value, &entries); err != nil {
+			return err
+		}
+		d.Layouts = make(map[string]DashboardLayout, len(entries))
+		for id, entry := range entries {
+			var layout DashboardLayout
+			if err := json.Unmarshal(entry, &layout); err != nil {
+				return err
+			}
+			d.Layouts[id] = layout
+		}
+	}
+	if value, ok := raw["settings"]; ok {
+		if err := json.Unmarshal(value, &d.Settings); err != nil {
+			return err
+		}
+	}
+	if value, ok := raw["baseQueries"]; ok {
+		if err := json.Unmarshal(value, &d.BaseQueries); err != nil {
+			return err
+		}
+	}
+	if value, ok := raw["content"]; ok {
+		if err := json.Unmarshal(value, &d.Content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dashboardJSONShape(data []byte, first byte) bool {
+	trimmed := bytes.TrimSpace(data)
+	return len(trimmed) > 0 && trimmed[0] == first
+}
+
 type DashboardDocContent struct {
 	BaseQueries []DashboardBaseQuery `json:"baseQueries,omitempty"`
+}
+
+func (c *DashboardDocContent) UnmarshalJSON(data []byte) error {
+	type plain DashboardDocContent
+	decodeLenient(data, (*plain)(c))
+	return nil
 }
 
 // DashboardSettings carries optional dashboard-level settings.
 type DashboardSettings struct {
 	DefaultTimeframe *DashboardDefaultTimeframe `json:"defaultTimeframe,omitempty"`
 	DefaultSegments  DashboardSegmentsConfig    `json:"defaultSegments,omitempty"`
+}
+
+func (s *DashboardSettings) UnmarshalJSON(data []byte) error {
+	type plain DashboardSettings
+	decodeLenient(data, (*plain)(s))
+	return nil
 }
 
 // DashboardTile is one tile on a dashboard ("data", "markdown", "code", "slo").
@@ -57,6 +168,55 @@ type DashboardTile struct {
 	Segments              DashboardTileSegments    `json:"segments,omitempty"`
 	SingleValue           *DashboardSingleValueCfg `json:"singleValue,omitempty"`
 	BaseQueryKey          string                   `json:"baseQueryKey,omitempty"`
+}
+
+func (t *DashboardTile) UnmarshalJSON(data []byte) error {
+	type plain DashboardTile
+	decodeLenient(data, (*plain)(t))
+	return nil
+}
+
+func decodeLenient(data []byte, dst any) {
+	target := reflect.ValueOf(dst)
+	if target.Kind() != reflect.Ptr || target.IsNil() {
+		return
+	}
+	target = target.Elem()
+	if target.Kind() != reflect.Struct || !target.CanSet() {
+		return
+	}
+	target.Set(reflect.Zero(target.Type()))
+
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(data, &values); err != nil || values == nil || len(values) == 0 {
+		return
+	}
+	structType := target.Type()
+	for index := 0; index < structType.NumField(); index++ {
+		field := structType.Field(index)
+		if field.PkgPath != "" {
+			continue
+		}
+		tag, tagged := field.Tag.Lookup("json")
+		name := field.Name
+		if tagged {
+			name, _, _ = strings.Cut(tag, ",")
+			if name == "-" {
+				continue
+			}
+			if name == "" {
+				name = field.Name
+			}
+		}
+		raw, ok := values[name]
+		if !ok {
+			continue
+		}
+		decoded := reflect.New(field.Type)
+		if err := json.Unmarshal(raw, decoded.Interface()); err == nil {
+			target.Field(index).Set(decoded.Elem())
+		}
+	}
 }
 
 // DashboardSegmentsConfig carries the optional dashboard-level segment set.
@@ -303,9 +463,7 @@ type DashboardDataMapping struct {
 func (m *DashboardDataMapping) UnmarshalJSON(data []byte) error {
 	type plain DashboardDataMapping
 	var decoded plain
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
+	decodeLenient(data, &decoded)
 	*m = DashboardDataMapping(decoded)
 	var axes struct {
 		X     string `json:"x"`
@@ -313,9 +471,7 @@ func (m *DashboardDataMapping) UnmarshalJSON(data []byte) error {
 		XAxis string `json:"xAxis"`
 		YAxis string `json:"yAxis"`
 	}
-	if err := json.Unmarshal(data, &axes); err != nil {
-		return err
-	}
+	decodeLenient(data, &axes)
 	m.X = axes.XAxis
 	if m.X == "" {
 		m.X = axes.X
@@ -415,8 +571,6 @@ type DashboardTableCfg struct {
 	RowDensity          string                     `json:"rowDensity,omitempty"`
 	EnableSparklines    bool                       `json:"enableSparklines,omitempty"`
 	HiddenColumns       [][]string                 `json:"hiddenColumns,omitempty"`
-	LineWrapIDs         []string                   `json:"lineWrapIds,omitempty"`
-	ColumnWidths        map[string]int             `json:"columnWidths,omitempty"`
 	ColumnTypeOverrides []DashboardColTypeOverride `json:"columnTypeOverrides,omitempty"`
 	ColumnOrder         []string                   `json:"columnOrder,omitempty"`
 	SortBy              DashboardSortSpec          `json:"sortBy,omitempty"`
@@ -424,18 +578,18 @@ type DashboardTableCfg struct {
 
 func (t *DashboardTableCfg) UnmarshalJSON(data []byte) error {
 	type plain DashboardTableCfg
-	var raw struct {
-		*plain
-		ColumnOrder DashboardStringList `json:"columnOrder"`
-		SortBy      json.RawMessage     `json:"sortBy"`
+	decodeLenient(data, (*plain)(t))
+	var values map[string]json.RawMessage
+	if json.Unmarshal(data, &values) != nil || values == nil {
+		return nil
 	}
-	raw.plain = (*plain)(t)
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+	if value, ok := values["columnOrder"]; ok {
+		var order DashboardStringList
+		_ = json.Unmarshal(value, &order)
+		t.ColumnOrder = append([]string(nil), order...)
 	}
-	t.ColumnOrder = append([]string(nil), raw.ColumnOrder...)
-	if len(raw.SortBy) > 0 {
-		_ = json.Unmarshal(raw.SortBy, &t.SortBy)
+	if value, ok := values["sortBy"]; ok {
+		_ = json.Unmarshal(value, &t.SortBy)
 	}
 	return nil
 }
@@ -511,6 +665,176 @@ type DashboardLayout struct {
 	Y int `json:"y"`
 	W int `json:"w"`
 	H int `json:"h"`
+}
+
+func (l *DashboardLayout) UnmarshalJSON(data []byte) error {
+	*l = DashboardLayout{}
+	var values map[string]json.RawMessage
+	if json.Unmarshal(data, &values) != nil || values == nil {
+		return nil
+	}
+	decode := func(key string) int {
+		var value float64
+		if json.Unmarshal(values[key], &value) != nil {
+			return 0
+		}
+		return int(math.Round(value))
+	}
+	l.X = decode("x")
+	l.Y = decode("y")
+	l.W = decode("w")
+	l.H = decode("h")
+	return nil
+}
+
+func (q *DashboardBaseQuery) UnmarshalJSON(data []byte) error {
+	type plain DashboardBaseQuery
+	decodeLenient(data, (*plain)(q))
+	return nil
+}
+
+func (s *DashboardQuerySettings) UnmarshalJSON(data []byte) error {
+	type plain DashboardQuerySettings
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardVizSettings) UnmarshalJSON(data []byte) error {
+	type plain DashboardVizSettings
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardSingleValueCfg) UnmarshalJSON(data []byte) error {
+	type plain DashboardSingleValueCfg
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardChartCfg) UnmarshalJSON(data []byte) error {
+	type plain DashboardChartCfg
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardBandChartSettings) UnmarshalJSON(data []byte) error {
+	type plain DashboardBandChartSettings
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardCircleChartCfg) UnmarshalJSON(data []byte) error {
+	type plain DashboardCircleChartCfg
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardCategoricalChartCfg) UnmarshalJSON(data []byte) error {
+	type plain DashboardCategoricalChartCfg
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardTrend) UnmarshalJSON(data []byte) error {
+	type plain DashboardTrend
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (s *DashboardSparklineSettings) UnmarshalJSON(data []byte) error {
+	type plain DashboardSparklineSettings
+	decodeLenient(data, (*plain)(s))
+	return nil
+}
+
+func (m *DashboardChartFieldMapping) UnmarshalJSON(data []byte) error {
+	type plain DashboardChartFieldMapping
+	decodeLenient(data, (*plain)(m))
+	return nil
+}
+
+func (b *DashboardBound) UnmarshalJSON(data []byte) error {
+	type plain DashboardBound
+	decodeLenient(data, (*plain)(b))
+	return nil
+}
+
+func (b *DashboardValueBoundaries) UnmarshalJSON(data []byte) error {
+	type plain DashboardValueBoundaries
+	decodeLenient(data, (*plain)(b))
+	return nil
+}
+
+func (l *DashboardLabel) UnmarshalJSON(data []byte) error {
+	type plain DashboardLabel
+	decodeLenient(data, (*plain)(l))
+	return nil
+}
+
+func (l *DashboardLegend) UnmarshalJSON(data []byte) error {
+	type plain DashboardLegend
+	decodeLenient(data, (*plain)(l))
+	return nil
+}
+
+func (h *DashboardHoneycomb) UnmarshalJSON(data []byte) error {
+	type plain DashboardHoneycomb
+	decodeLenient(data, (*plain)(h))
+	return nil
+}
+
+func (m *DashboardHistogramMapping) UnmarshalJSON(data []byte) error {
+	type plain DashboardHistogramMapping
+	decodeLenient(data, (*plain)(m))
+	return nil
+}
+
+func (h *DashboardHistogram) UnmarshalJSON(data []byte) error {
+	type plain DashboardHistogram
+	decodeLenient(data, (*plain)(h))
+	return nil
+}
+
+func (a *DashboardAxis) UnmarshalJSON(data []byte) error {
+	type plain DashboardAxis
+	decodeLenient(data, (*plain)(a))
+	return nil
+}
+
+func (a *DashboardAxes) UnmarshalJSON(data []byte) error {
+	type plain DashboardAxes
+	decodeLenient(data, (*plain)(a))
+	return nil
+}
+
+func (c *DashboardColoring) UnmarshalJSON(data []byte) error {
+	type plain DashboardColoring
+	decodeLenient(data, (*plain)(c))
+	return nil
+}
+
+func (o *DashboardColTypeOverride) UnmarshalJSON(data []byte) error {
+	type plain DashboardColTypeOverride
+	decodeLenient(data, (*plain)(o))
+	return nil
+}
+
+func (t *DashboardThreshold) UnmarshalJSON(data []byte) error {
+	type plain DashboardThreshold
+	decodeLenient(data, (*plain)(t))
+	return nil
+}
+
+func (r *DashboardThresholdRule) UnmarshalJSON(data []byte) error {
+	type plain DashboardThresholdRule
+	decodeLenient(data, (*plain)(r))
+	return nil
+}
+
+func (u *DashboardUnitOverride) UnmarshalJSON(data []byte) error {
+	type plain DashboardUnitOverride
+	decodeLenient(data, (*plain)(u))
+	return nil
 }
 
 // DashboardTileEntry pairs a tile with its ID and layout coordinates.

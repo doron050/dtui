@@ -82,11 +82,6 @@ func renderTableTile(st *tileRenderState, width, maxLines int, zoomed bool) []st
 	}
 
 	// Header line.
-	for i, c := range cols {
-		if vs.Table != nil && vs.Table.ColumnWidths[c] > 0 {
-			colW[i] = vs.Table.ColumnWidths[c]
-		}
-	}
 	if zoomed {
 		fitTableZoomColumnWidths(colW, avail)
 	} else {

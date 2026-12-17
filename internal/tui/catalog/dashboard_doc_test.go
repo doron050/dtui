@@ -2,8 +2,14 @@ package catalog
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"slices"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -61,6 +67,335 @@ func TestParseDashboardDocAndLayoutRows(t *testing.T) {
 	}
 	if len(rows[2]) != 1 || rows[2][0].ID != "10" {
 		t.Errorf("row 2 = %+v, want [10]", rows[2])
+	}
+}
+
+func TestParseDashboardDocIgnoresWebOnlyTableSettings(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles": {
+			"1": {
+				"type": "data",
+				"visualization": "table",
+				"visualizationSettings": {
+					"table": {
+						"lineWrapIds": [["message"], ["error"]],
+						"columnWidths": {"[\"name\"]": 216.578125, "[\"count\"]": 302},
+						"hiddenColumns": [["message"]],
+						"sortBy": {"field": "name", "direction": "desc"},
+						"columnOrder": ["[\"name\"]", "[\"count\"]"]
+					}
+				}
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+
+	table := doc.Tiles["1"].VisualizationSettings.Table
+	if table == nil {
+		t.Fatal("table settings are nil")
+	}
+	if !slices.Equal(table.HiddenColumns[0], []string{"message"}) {
+		t.Errorf("hidden columns = %v, want [[message]]", table.HiddenColumns)
+	}
+	if table.SortBy.Field != "name" || table.SortBy.Direction != "desc" {
+		t.Errorf("sortBy = %+v, want name/desc", table.SortBy)
+	}
+	if !slices.Equal(table.ColumnOrder, []string{`["name"]`, `["count"]`}) {
+		t.Errorf("column order = %v", table.ColumnOrder)
+	}
+}
+
+func TestDashboardLayoutRoundsFractionalCoordinatesAndIgnoresNonNumbers(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles": {"1": {"type": "markdown"}},
+		"layouts": {"1": {"x": 1.5, "y": -1.5, "w": 2.49, "h": "unknown"}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if got, want := doc.Layouts["1"], (DashboardLayout{X: 2, Y: -2, W: 2, H: 0}); got != want {
+		t.Errorf("layout = %+v, want %+v", got, want)
+	}
+}
+
+func TestParseDashboardDocSkipsNonObjectTiles(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles": {
+			"1": {"type": "markdown", "title": "synthetic"},
+			"2": 5,
+			"3": null,
+			"4": []
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if len(doc.Tiles) != 1 {
+		t.Fatalf("tile count = %d, want 1", len(doc.Tiles))
+	}
+	if got := doc.Tiles["1"].Title; got != "synthetic" {
+		t.Errorf("surviving tile title = %q", got)
+	}
+}
+
+func TestDashboardThresholdListKeepsSiblingEntriesOnBadElement(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles": {
+			"1": {
+				"type": "data",
+				"visualizationSettings": {
+					"thresholds": [
+						{"field": "first"},
+						"invalid-shape",
+						{"field": "last"}
+					]
+				}
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	thresholds := doc.Tiles["1"].VisualizationSettings.Thresholds
+	if len(thresholds) != 3 {
+		t.Fatalf("threshold count = %d, want 3: %+v", len(thresholds), thresholds)
+	}
+	if thresholds[0].Field != "first" || thresholds[1].Field != "" || thresholds[2].Field != "last" {
+		t.Errorf("thresholds = %+v", thresholds)
+	}
+}
+
+func TestParseDashboardDocKeepsTopLevelShapesStrict(t *testing.T) {
+	for _, raw := range []string{
+		`{`,
+		`[]`,
+		`{"tiles": [], "layouts": {}, "variables": []}`,
+		`{"tiles": {}, "layouts": [], "variables": []}`,
+		`{"tiles": {}, "layouts": {}, "variables": {}}`,
+		`{"tiles": null, "layouts": {}, "variables": []}`,
+		`{"tiles": {}, "layouts": null, "variables": []}`,
+		`{"tiles": {}, "layouts": {}, "variables": null}`,
+	} {
+		if _, err := ParseDashboardDoc([]byte(raw)); err == nil || !strings.HasPrefix(err.Error(), "parse dashboard JSON:") {
+			t.Errorf("ParseDashboardDoc(%q) error = %v, want parse dashboard JSON error", raw, err)
+		}
+	}
+}
+
+func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
+	raw, err := os.ReadFile("../testdata/dashboard-gallery.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	tiles, ok := root["tiles"].(map[string]any)
+	if !ok {
+		t.Fatal("gallery tiles are not an object")
+	}
+	paths := dashboardDriftPaths(root)
+	replacements := []struct {
+		json  string
+		value any
+	}{
+		{json: "1", value: float64(1)},
+		{json: "216.578125", value: 216.578125},
+		{json: `"x"`, value: "x"},
+		{json: "true", value: true},
+		{json: "null", value: nil},
+		{json: "[]", value: []any{}},
+		{json: `[["a"]]`, value: []any{[]any{"a"}}},
+		{json: "{}", value: map[string]any{}},
+		{json: `{"k":[1]}`, value: map[string]any{"k": []any{float64(1)}}},
+	}
+	errors := make(chan error, len(paths)*len(replacements))
+	jobs := make(chan dashboardDriftPath, 2*runtime.GOMAXPROCS(0))
+	workers := min(8, runtime.GOMAXPROCS(0))
+	var wait sync.WaitGroup
+	for range workers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for testCase := range jobs {
+				compact := compactDashboardFixture(root, testCase.tokens, nil)
+				for _, replacement := range replacements {
+					compact = setDashboardPath(compact, root, testCase.tokens, replacement.value).(map[string]any)
+					mutated, marshalErr := json.Marshal(compact)
+					if marshalErr != nil {
+						errors <- fmt.Errorf("%s=%s: marshal drifted document: %w", testCase.path, replacement.json, marshalErr)
+						continue
+					}
+					doc, parseErr := ParseDashboardDoc(mutated)
+					if parseErr != nil {
+						errors <- fmt.Errorf("%s=%s: ParseDashboardDoc: %w", testCase.path, replacement.json, parseErr)
+						continue
+					}
+					if len(doc.Tiles) != len(tiles) {
+						errors <- fmt.Errorf("%s=%s: tile count = %d, want %d", testCase.path, replacement.json, len(doc.Tiles), len(tiles))
+					}
+				}
+			}
+		}()
+	}
+	for _, testCase := range paths {
+		jobs <- testCase
+	}
+	close(jobs)
+	wait.Wait()
+	close(errors)
+	for testErr := range errors {
+		t.Fatal(testErr)
+	}
+	t.Logf("validated %d dashboard JSON paths with %d type substitutions each", len(paths), len(replacements))
+}
+
+type dashboardDriftPath struct {
+	path   string
+	tokens []any
+}
+
+func dashboardDriftPaths(root map[string]any) []dashboardDriftPath {
+	var paths []dashboardDriftPath
+	var collect func(string, []any, any)
+	collect = func(path string, tokens []any, value any) {
+		paths = append(paths, dashboardDriftPath{path: path, tokens: tokens})
+		switch typed := value.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(typed))
+			for key := range typed {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				key := key
+				childTokens := append(append([]any(nil), tokens...), key)
+				collect(path+"."+key, childTokens, typed[key])
+			}
+		case []any:
+			for index, child := range typed {
+				childTokens := append(append([]any(nil), tokens...), index)
+				collect(fmt.Sprintf("%s[%d]", path, index), childTokens, child)
+			}
+		}
+	}
+
+	if tiles, ok := root["tiles"].(map[string]any); ok {
+		ids := make([]string, 0, len(tiles))
+		for id := range tiles {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			if tile, ok := tiles[id].(map[string]any); ok {
+				fields := make([]string, 0, len(tile))
+				for field := range tile {
+					fields = append(fields, field)
+				}
+				sort.Strings(fields)
+				for _, field := range fields {
+					field := field
+					collect("tiles."+id+"."+field, []any{"tiles", id, field}, tile[field])
+				}
+			}
+		}
+	}
+	if layouts, ok := root["layouts"].(map[string]any); ok {
+		ids := make([]string, 0, len(layouts))
+		for id := range layouts {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			id := id
+			collect("layouts."+id, []any{"layouts", id}, layouts[id])
+		}
+	}
+	if variables, ok := root["variables"].([]any); ok {
+		for index, variable := range variables {
+			collect(fmt.Sprintf("variables[%d]", index), []any{"variables", index}, variable)
+		}
+	}
+	if settings, ok := root["settings"]; ok {
+		collect("settings", []any{"settings"}, settings)
+	}
+	sort.Slice(paths, func(i, j int) bool {
+		return paths[i].path < paths[j].path
+	})
+	return paths
+}
+
+func compactDashboardFixture(root map[string]any, tokens []any, replacement any) map[string]any {
+	tiles := root["tiles"].(map[string]any)
+	compactTiles := make(map[string]any, len(tiles))
+	for id := range tiles {
+		compactTiles[id] = map[string]any{}
+	}
+	layouts, _ := root["layouts"].(map[string]any)
+	compactLayouts := make(map[string]any, len(layouts))
+	for id := range layouts {
+		compactLayouts[id] = map[string]any{}
+	}
+	variables, _ := root["variables"].([]any)
+	compactVariables := make([]any, len(variables))
+	for index := range compactVariables {
+		compactVariables[index] = map[string]any{}
+	}
+	compact := map[string]any{
+		"version":   root["version"],
+		"tiles":     compactTiles,
+		"layouts":   compactLayouts,
+		"variables": compactVariables,
+		"settings":  map[string]any{},
+	}
+	return setDashboardPath(compact, root, tokens, replacement).(map[string]any)
+}
+
+func setDashboardPath(destination, source any, tokens []any, replacement any) any {
+	if len(tokens) == 0 {
+		return replacement
+	}
+	switch original := source.(type) {
+	case map[string]any:
+		key := tokens[0].(string)
+		target, ok := destination.(map[string]any)
+		if !ok {
+			target = map[string]any{}
+		}
+		child, ok := target[key]
+		if !ok {
+			child = emptyDashboardValue(original[key])
+		}
+		target[key] = setDashboardPath(child, original[key], tokens[1:], replacement)
+		return target
+	case []any:
+		index := tokens[0].(int)
+		target, ok := destination.([]any)
+		if !ok || len(target) != len(original) {
+			target = make([]any, len(original))
+		}
+		child := target[index]
+		if child == nil {
+			child = emptyDashboardValue(original[index])
+		}
+		target[index] = setDashboardPath(child, original[index], tokens[1:], replacement)
+		return target
+	default:
+		return replacement
+	}
+}
+
+func emptyDashboardValue(original any) any {
+	switch typed := original.(type) {
+	case map[string]any:
+		return map[string]any{}
+	case []any:
+		return make([]any, len(typed))
+	default:
+		return nil
 	}
 }
 
