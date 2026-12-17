@@ -308,17 +308,27 @@ sharing. Scroll to review the whole prompt before copying or opening. Press
 `o` to choose [Claude Code](https://code.claude.com/docs/en/deep-links),
 [Claude Desktop](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link),
 [Codex Desktop](https://learn.chatgpt.com/docs/reference/commands.md#chats), or
-[Cursor](https://cursor.com/docs/reference/deeplinks). Confirm with `enter` or
-a target number. The installed app's native URL handler prefills a draft
-without submitting it. When known, dtui passes its local launch directory
-separately from the prompt; Cursor has no folder parameter and uses the active
-Cursor window. A target that cannot fit the full prompt is disabled. Use `y` to
+[Cursor](https://cursor.com/docs/reference/deeplinks). Select with `enter` or
+a target number, then review the exact prompt and press `enter` to open.
+The installed app's native URL handler prefills a draft without submitting it.
+The picker shows the local launch folder that would be passed to Claude Code,
+Claude Desktop, or Codex Desktop. Press `f` for a prompt-only link. Unavailable
+or unsafe folders are omitted; Cursor has no folder parameter, and copying
+never includes the launch folder. A target that cannot fit the full prompt is disabled. Use `y` to
 copy instead, including from a remote terminal or for other agents.
 Set the personal environment variable `DTUI_INVESTIGATE_TARGET` to
 `claude-code`, `claude-desktop`, `codex`, or `cursor` to preselect the target.
 Unknown values use Claude Code. The setting does not open a target automatically.
 Outside the preview, `o` still opens the Dynatrace UI. The handoff does not start a query or configure an agent;
 use a read-only dtctl context for follow-up queries.
+
+Prompts ask the recipient to keep `--client-context dtui-investigate:<target>`
+on dtctl queries, where `<target>` is the chosen target ID or `copy` for a
+copied prompt. dtctl adds this context to its existing `dt-client-context`
+header, alongside the agent name if it detects one. dtui's own queries use
+the context `dtui`. The handoff itself sends no telemetry; the tag counts
+only follow-up queries that retain the flag. It is self-reported, not a count
+of openings, copies, or users.
 
 | Surface | Handoff and rationale |
 |---|---|

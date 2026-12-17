@@ -114,15 +114,18 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 		t.Fatal("opening the target picker launched an agent")
 	}
 	press(a, key("enter"))
+	review := overlayAs[*investigationPicker](t, a)
+	press(a, key("enter"))
 	if len(opened) != 1 || a.overlay != nil || a.status != "requested Claude Code" {
 		t.Fatal("explicit Claude action did not open exactly once and close the overlay")
 	}
 	u, err := url.Parse(opened[0])
-	if err != nil || u.Scheme != "claude-cli" || u.Host != "open" || u.Query().Get("q") != picker.prompt {
+	if err != nil || u.Scheme != "claude-cli" || u.Host != "open" || u.Query().Get("q") != review.prompt {
 		t.Fatal("Claude URL did not contain the exact previewed prompt")
 	}
 	press(a, key("I"))
 	press(a, key("O"))
+	press(a, key("enter"))
 	press(a, key("enter"))
 	if len(opened) != 2 || opened[1] != opened[0] || a.overlay != nil {
 		t.Fatal("uppercase O did not dispatch the same Claude URL from the preview")
@@ -147,8 +150,10 @@ func TestInvestigationClaudeLaunchDirectory(t *testing.T) {
 				opened = u
 				return nil
 			}
-			prompt := assertInvestigation(t, a, "test-trace")
+			assertInvestigation(t, a, "test-trace")
 			press(a, key("o"))
+			press(a, key("enter"))
+			prompt := overlayAs[*investigationPicker](t, a).prompt
 			press(a, key("enter"))
 			u, err := url.Parse(opened)
 			if err != nil || u.Scheme != "claude-cli" || u.Host != "open" {
@@ -199,6 +204,7 @@ func TestInvestigationClaudeRequestFailureKeepsCopyFallback(t *testing.T) {
 	}
 	p.copyPrompt = func(s string) { copied = s }
 	press(a, key("o"))
+	press(a, key("enter"))
 	press(a, key("enter"))
 	if !strings.HasPrefix(requested, "claude-cli://open?") || a.overlay != p ||
 		!a.statusErr || a.status != "could not request Claude Code; press y to copy" {
@@ -664,6 +670,11 @@ func TestInvestigationQueryDraftAndResults(t *testing.T) {
 						sent = copied
 					} else {
 						press(a, key("enter"))
+						p = overlayAs[*investigationPicker](t, a)
+						if got := strings.HasSuffix(p.prompt, investigationDQLHeader+tt.dql); got != optIn {
+							t.Fatal("target review changed verbatim DQL preference")
+						}
+						press(a, key("enter"))
 						sent = opened
 					}
 					if len(sent) == 0 || sent[len(sent)-1] != p.prompt {
@@ -774,8 +785,8 @@ func TestInvestigationSegmentPromptLimits(t *testing.T) {
 func TestInvestigationPromptExactBudget(t *testing.T) {
 	i := investigation{kind: "logs"}
 	metadata := i.prompt("", "")
-	i.query = strings.Repeat("q", investigationPromptLimit-len(metadata)-len(investigationDQLHeader)-1)
-	if prompt := i.prompt("", ""); len(prompt) != investigationPromptLimit || !strings.HasSuffix(prompt, investigationDQLHeader+i.query) {
+	i.query = strings.Repeat("q", investigationCopyPromptLimit-len(metadata)-len(investigationDQLHeader)-1)
+	if prompt := i.prompt("", ""); len(prompt) != investigationCopyPromptLimit || !strings.HasSuffix(prompt, investigationDQLHeader+i.query) {
 		t.Fatal("a complete query that fits exactly should be shared")
 	}
 	i.query += "q"
@@ -786,7 +797,7 @@ func TestInvestigationPromptExactBudget(t *testing.T) {
 	for range 40 {
 		i.fields = append(i.fields, investigationField{label: "Fact", value: strings.Repeat("x", 160)})
 	}
-	if prompt := i.prompt("", ""); len(prompt) != investigationPromptLimit || !strings.HasSuffix(prompt, "Scoped DQL omitted; use the scope and identifiers above.") {
+	if prompt := i.prompt("", ""); len(prompt) != investigationCopyPromptLimit || !strings.HasSuffix(prompt, "Scoped DQL omitted; use the scope and identifiers above.") {
 		t.Fatal("oversize metadata should leave room for the omission notice")
 	}
 }

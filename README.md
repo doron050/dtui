@@ -141,6 +141,7 @@ credential store. Details in [docs/design/tui.md](docs/design/tui.md) and the
 | `ctrl+q` | Show the generated DQL |
 | `I` / `:investigate` | In a native terminal, preview an investigation handoff |
 | `o` / `y` (investigation preview) | Choose Claude Code, Claude Desktop, Codex Desktop, or Cursor / copy the prompt |
+| `f` (investigation target picker) | Include or omit the displayed launch folder |
 | `d` (investigation preview) | Toggle sharing unredacted DQL; remove secrets and pasted telemetry before sharing |
 | `?` | Full key reference |
 
