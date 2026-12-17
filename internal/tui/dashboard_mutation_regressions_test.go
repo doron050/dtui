@@ -363,6 +363,26 @@ func TestDashboardHeatmapHelpersAtBoundaries(t *testing.T) {
 	}
 }
 
+func TestDashboardMarkdownCacheReformatsAtNewWidth(t *testing.T) {
+	st := &tileRenderState{
+		entry: catalog.DashboardTileEntry{
+			Tile: catalog.DashboardTile{
+				Content: "Synthetic markdown content that should be reformatted when the viewport width changes.",
+			},
+		},
+	}
+
+	renderMarkdownTile(st, 20, 10, false)
+	if st.mdCache == "" || st.mdWidth != 20 {
+		t.Fatalf("initial markdown cache = %q at width %d", st.mdCache, st.mdWidth)
+	}
+
+	renderMarkdownTile(st, 80, 10, false)
+	if st.mdWidth != 80 {
+		t.Fatalf("markdown cache width = %d after resize, want 80", st.mdWidth)
+	}
+}
+
 func TestDashboardTableAndMapHelpersAtBoundaries(t *testing.T) {
 	records := []map[string]any{
 		{"service": "alpha", "count": "2", "secret": "hidden"},
