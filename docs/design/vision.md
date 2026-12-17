@@ -43,8 +43,8 @@ dtui's job ends when you know **which entity** and **which timeframe**
 matter. The standard exits are `o` for the web UI and `c` for the equivalent
 dtctl command. Supported views in the native terminal also offer
 `I` / `:investigate` to review and copy a bounded prompt for an external
-agent. Inside that preview, `o` only requests a local Claude Code session with
-the prompt filled in; dtui does not submit it, grant credentials, or run agents.
+agent. Inside that preview, `o` lets the user choose a local agent to prefill
+the prompt; dtui does not submit it, grant credentials, or run agents.
 
 ## Principles
 

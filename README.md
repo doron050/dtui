@@ -139,7 +139,8 @@ credential store. Details in [docs/design/tui.md](docs/design/tui.md) and the
 | `c` | Copy the equivalent `dtctl` command |
 | `S` | Pick Grail filter segments |
 | `ctrl+q` | Show the generated DQL |
-| `I` / `:investigate` | In a native terminal, preview a handoff to Claude Code or copy the prompt for another agent |
+| `I` / `:investigate` | In a native terminal, preview an investigation handoff |
+| `o` / `y` (investigation preview) | Choose Claude Code, Claude Desktop, Codex Desktop, or Cursor / copy the prompt |
 | `d` (investigation preview) | Toggle sharing unredacted DQL; remove secrets and pasted telemetry before sharing |
 | `?` | Full key reference |
 

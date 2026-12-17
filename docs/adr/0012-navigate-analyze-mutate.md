@@ -29,8 +29,8 @@ exits are `o` for the web UI (depth) and `c` for the equivalent
 dtctl command (mutation, automation).
 Supported views in the native terminal also offer `I` / `:investigate`:
 a bounded, user-reviewed prompt to copy to an external agent. Inside that
-preview, `o` only requests a local Claude Code session with the prompt
-filled in. dtui does not submit the prompt, run agents, grant credentials,
+preview, `o` lets the user choose a local, allowlisted desktop URL handler
+to prefill the prompt. dtui does not submit the prompt, run agents, grant credentials,
 or perform the analysis.
 
 ## Consequences

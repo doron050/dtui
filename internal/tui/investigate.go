@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"net/url"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -229,7 +228,7 @@ func (p *investigationPicker) Hints() []keyHint {
 	if p.layout(p.app.width, p.app.bodyHeight()).page < 1 {
 		return []keyHint{{"esc", "cancel"}}
 	}
-	hints := []keyHint{{"y", "copy prompt"}, {"o/O", "open in Claude Code"}}
+	hints := []keyHint{{"y", "copy prompt"}, {"o/O", "choose agent"}}
 	if p.withDQL != "" {
 		hints = append(hints, keyHint{"d", "toggle verbatim DQL"})
 	}
@@ -261,16 +260,7 @@ func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 		p.copyPrompt(p.prompt)
 		return status("copied investigation prompt")
 	case "o", "O":
-		params := url.Values{"q": {p.prompt}}
-		if dir := p.app.opts.LaunchDir; filepath.IsAbs(dir) {
-			params.Set("cwd", dir)
-		}
-		u := "claude-cli://open?" + params.Encode()
-		if err := p.app.launchURL(u); err != nil {
-			return statusErr("could not request Claude Code; press y to copy")
-		}
-		p.app.overlay = nil
-		return status("requested Claude Code")
+		p.app.overlay = newInvestigationTargetPicker(p)
 	default:
 		p.scroll.handleKey(key, len(p.lines(layout.columns)), layout.page)
 	}

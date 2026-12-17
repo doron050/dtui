@@ -292,7 +292,7 @@ pod → workload → namespace → the sibling workload that's actually broken.
 | `r` / `R` | refresh now / cycle auto-refresh (off/10s/30s/60s) |
 | `ctrl-q` | **reveal query** — open the current view's generated DQL in the query escape hatch |
 | `c` | copy the equivalent dtctl command for the current view |
-| `I` / `:investigate` | native terminal only: preview a handoff on supported views; use `alt+i` while typing a DQL draft. In the preview, `y` copies, `o` / `O` prefills Claude Code, and `esc` cancels |
+| `I` / `:investigate` | native terminal only: preview a handoff on supported views; use `alt+i` while typing a DQL draft. In the preview, `y` copies, `o` / `O` chooses an agent, and `esc` cancels |
 | `?` | help overlay (all bindings, per-view) |
 
 **External investigation (native terminal only).** The preview contains bounded identifiers and
@@ -304,14 +304,19 @@ start with metadata only. Press `d` in the preview to explicitly include
 the verbatim query (including literals and comments), or press it again to
 exclude the query. Verbatim text is not redacted and may contain credentials
 or log bodies. Remove secrets and pasted telemetry in the editor before
-sharing. Scroll to review the whole
-prompt before copying or opening. Claude Code's
-[`claude-cli://` handler](https://code.claude.com/docs/en/deep-links) must be
-registered on a desktop that can open external links. Claude Code prefills the
-prompt without submitting it. When known, dtui passes the local absolute
-directory it was launched from as the working directory, not as prompt text.
-From a remote terminal, copy the prompt and
-paste it into Codex, Gemini CLI, or another agent on your own desktop.
+sharing. Scroll to review the whole prompt before copying or opening. Press
+`o` to choose [Claude Code](https://code.claude.com/docs/en/deep-links),
+[Claude Desktop](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link),
+[Codex Desktop](https://learn.chatgpt.com/docs/reference/commands.md#chats), or
+[Cursor](https://cursor.com/docs/reference/deeplinks). Confirm with `enter` or
+a target number. The installed app's native URL handler prefills a draft
+without submitting it. When known, dtui passes its local launch directory
+separately from the prompt; Cursor has no folder parameter and uses the active
+Cursor window. A target that cannot fit the full prompt is disabled. Use `y` to
+copy instead, including from a remote terminal or for other agents.
+Set the personal environment variable `DTUI_INVESTIGATE_TARGET` to
+`claude-code`, `claude-desktop`, `codex`, or `cursor` to preselect the target.
+Unknown values use Claude Code. The setting does not open a target automatically.
 Outside the preview, `o` still opens the Dynatrace UI. The handoff does not start a query or configure an agent;
 use a read-only dtctl context for follow-up queries.
 

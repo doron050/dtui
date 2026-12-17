@@ -68,7 +68,7 @@ func (h *helpOverlay) View(width, height int) string {
 			{"alt+s", "segments on/off — suspend the applied set for the unfiltered picture, restore it with bindings intact"},
 			{"ctrl+q", "reveal query — this view's DQL in the editor"},
 			{"o", "open in the Dynatrace UI — a picker appears when several targets apply"},
-			{"I / :investigate", "preview and share the current investigation (alt+i in the DQL editor)"},
+			{"I / :investigate", "preview the current investigation (alt+i in the DQL editor); o chooses an agent, y copies"},
 			{"d (handoff)", "toggle unredacted DQL in the investigation preview (metadata only by default)"},
 			{"y / c", "yank id / copy CLI command"},
 		}},

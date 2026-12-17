@@ -201,6 +201,7 @@ as W would. See dtui send --help.`,
 		if listen {
 			opts.Listen = listenRemote(remoteSession)
 		}
+		opts.InvestigationTarget = os.Getenv("DTUI_INVESTIGATE_TARGET")
 		if ws != nil {
 			opts.WorkspaceSegments = workspaceSegments(ws)
 			opts.WorkspacePrimaryTags = ws.PrimaryTags

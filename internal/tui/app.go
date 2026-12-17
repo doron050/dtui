@@ -36,6 +36,8 @@ type Options struct {
 	Launch NavigateMsg
 	// LaunchDir is the native process's initial working directory, if known.
 	LaunchDir string
+	// InvestigationTarget is the preferred target ID in the handoff picker.
+	InvestigationTarget string
 	// Listen, when set, starts serving remote requests (dtui --listen)
 	// before the program runs; stop is called on exit. The transport lives
 	// in the main package so this package opens no listener.

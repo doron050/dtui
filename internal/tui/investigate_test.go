@@ -109,6 +109,11 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 		t.Fatal("prompt preview does not identify the action and disclosure")
 	}
 	press(a, key("o"))
+	overlayAs[*investigationTargetPicker](t, a)
+	if len(opened) != 0 {
+		t.Fatal("opening the target picker launched an agent")
+	}
+	press(a, key("enter"))
 	if len(opened) != 1 || a.overlay != nil || a.status != "requested Claude Code" {
 		t.Fatal("explicit Claude action did not open exactly once and close the overlay")
 	}
@@ -118,6 +123,7 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 	}
 	press(a, key("I"))
 	press(a, key("O"))
+	press(a, key("enter"))
 	if len(opened) != 2 || opened[1] != opened[0] || a.overlay != nil {
 		t.Fatal("uppercase O did not dispatch the same Claude URL from the preview")
 	}
@@ -143,6 +149,7 @@ func TestInvestigationClaudeLaunchDirectory(t *testing.T) {
 			}
 			prompt := assertInvestigation(t, a, "test-trace")
 			press(a, key("o"))
+			press(a, key("enter"))
 			u, err := url.Parse(opened)
 			if err != nil || u.Scheme != "claude-cli" || u.Host != "open" {
 				t.Fatalf("expected a Claude Code launch, got %q (%v)", opened, err)
@@ -192,6 +199,7 @@ func TestInvestigationClaudeRequestFailureKeepsCopyFallback(t *testing.T) {
 	}
 	p.copyPrompt = func(s string) { copied = s }
 	press(a, key("o"))
+	press(a, key("enter"))
 	if !strings.HasPrefix(requested, "claude-cli://open?") || a.overlay != p ||
 		!a.statusErr || a.status != "could not request Claude Code; press y to copy" {
 		t.Fatal("failed launcher request was not surfaced with the copy fallback")
@@ -651,9 +659,12 @@ func TestInvestigationQueryDraftAndResults(t *testing.T) {
 						}
 					}
 					press(a, key(action))
-					sent := opened
+					var sent []string
 					if action == "y" {
 						sent = copied
+					} else {
+						press(a, key("enter"))
+						sent = opened
 					}
 					if len(sent) == 0 || sent[len(sent)-1] != p.prompt {
 						t.Fatalf("%s did not send the exact preview", action)
