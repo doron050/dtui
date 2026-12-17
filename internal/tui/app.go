@@ -616,7 +616,7 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 
 	top := a.top()
 	if query, ok := top.(*queryView); nativeInvestigation && ok && query.editing && key == "alt+i" {
-		return a.openInvestigation()
+		return a.openInvestigation(false)
 	}
 	if !top.InputActive() {
 		// Digit hotkeys jump to bookmarked views. Entering a page rescopes
@@ -703,7 +703,7 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return a.openSelection()
 		case "I":
 			if nativeInvestigation {
-				return a.openInvestigation()
+				return a.openInvestigation(false)
 			}
 		case "r":
 			return top.Refresh()

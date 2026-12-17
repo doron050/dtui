@@ -211,7 +211,7 @@ func TestInvestigationTargetPickerDisablesOversizeLink(t *testing.T) {
 		t.Fatal("picker did not explain the disabled target")
 	}
 	press(a, key("enter"))
-	if a.overlay != p || !a.statusErr || a.status != "prompt too long for Cursor; press y to copy" {
+	if a.overlay != p || !a.statusErr || a.status != "prompt too long for Cursor; select Copy with y" {
 		t.Fatal("oversized link did not offer copy fallback")
 	}
 	press(a, key("5"))

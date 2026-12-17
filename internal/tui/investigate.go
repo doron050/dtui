@@ -190,7 +190,7 @@ func safeInvestigationDQL(dql string) bool {
 	}) < 0
 }
 
-func (a *app) openInvestigation() tea.Cmd {
+func (a *app) openInvestigation(requireSelection bool) tea.Cmd {
 	if !nativeInvestigation {
 		return nil
 	}
@@ -208,6 +208,7 @@ func (a *app) openInvestigation() tea.Cmd {
 		return statusErr("select a row or enter DQL to investigate")
 	}
 	picker := newInvestigationPicker(a, prompt)
+	picker.requireSelection = requireSelection
 	if i.verbatimDQL != "" {
 		picker.metadata = prompt
 		i.query = i.verbatimDQL
@@ -222,15 +223,16 @@ func (a *app) openInvestigation() tea.Cmd {
 }
 
 type investigationPicker struct {
-	app        *app
-	prompt     string
-	metadata   string
-	withDQL    string
-	copyPrompt func(string)
-	scroll     scroller
-	sel        int
-	folder     string
-	promptOnly bool
+	app              *app
+	prompt           string
+	metadata         string
+	withDQL          string
+	copyPrompt       func(string)
+	scroll           scroller
+	sel              int
+	folder           string
+	promptOnly       bool
+	requireSelection bool
 }
 
 func (p *investigationPicker) Hints() []keyHint {
@@ -238,16 +240,18 @@ func (p *investigationPicker) Hints() []keyHint {
 	if layout.page < 1 {
 		return []keyHint{{"esc", "cancel"}}
 	}
-	var hints []keyHint
+	hints := []keyHint{{"y", "copy prompt"}}
 	if layout.targets != "" {
-		if p.target().id == investigationCopyID {
-			hints = append(hints, keyHint{"enter", "copy"})
-		} else if p.targetLink(p.target()) != "" {
-			hints = append(hints, keyHint{"enter", "open " + p.target().label})
+		hints = []keyHint{{"←/→ 1–5", "select"}, {"y", "select Copy"}}
+		switch {
+		case p.requireSelection:
+			hints[0].Desc = "choose a target"
+		case p.target().id == investigationCopyID:
+			hints = append([]keyHint{{"enter", "copy"}}, hints...)
+		case p.targetLink(p.target()) != "":
+			hints = append([]keyHint{{"enter", "open " + p.target().label}}, hints...)
 		}
-		hints = append(hints, keyHint{"←/→ 1–5", "select"})
 	}
-	hints = append(hints, keyHint{"y", "copy prompt"})
 	if p.folder != "" && p.target().folderKey != "" {
 		hints = append(hints, keyHint{"f", "toggle folder"})
 	}
@@ -278,19 +282,27 @@ func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 			p.scroll = scroller{}
 		}
 	case "y":
-		return p.copy()
+		if layout.targets == "" {
+			return p.copy()
+		}
+		p.selectTarget(key)
+		return status("")
 	case "f":
 		if p.folder != "" && p.target().folderKey != "" {
 			p.promptOnly = !p.promptOnly
 		}
 	case "enter":
 		if layout.targets != "" {
+			if p.requireSelection {
+				return statusErr("choose a target before pressing Enter")
+			}
 			return p.confirmTarget()
 		}
 	default:
-		if layout.targets == "" || !p.selectTarget(key) {
-			p.scroll.handleKey(key, len(p.lines(layout)), layout.page)
+		if layout.targets != "" && p.selectTarget(key) {
+			return status("")
 		}
+		p.scroll.handleKey(key, len(p.lines(layout)), layout.page)
 	}
 	return nil
 }

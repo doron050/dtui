@@ -88,6 +88,8 @@ func (p *investigationPicker) target() investigationTarget {
 func (p *investigationPicker) selectTarget(key string) bool {
 	n := len(investigationTargets)
 	switch key {
+	case "y":
+		p.sel = n - 1
 	case "left", "shift+tab":
 		p.sel = (p.sel + n - 1) % n
 	case "right", "tab":
@@ -99,6 +101,7 @@ func (p *investigationPicker) selectTarget(key string) bool {
 		}
 		p.sel = idx
 	}
+	p.requireSelection = false
 	return true
 }
 
@@ -126,10 +129,10 @@ func (p *investigationPicker) confirmTarget() tea.Cmd {
 	}
 	link := p.targetLink(t)
 	if link == "" {
-		return statusErr("prompt too long for " + t.label + "; press y to copy")
+		return statusErr("prompt too long for " + t.label + "; select Copy with y")
 	}
 	if err := p.app.launchURL(link); err != nil {
-		return statusErr("could not request " + t.label + "; press y to copy")
+		return statusErr("could not request " + t.label + "; select Copy with y")
 	}
 	p.app.overlay = nil
 	return status("requested " + t.label)

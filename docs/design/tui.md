@@ -292,7 +292,7 @@ pod → workload → namespace → the sibling workload that's actually broken.
 | `r` / `R` | refresh now / cycle auto-refresh (off/10s/30s/60s) |
 | `ctrl-q` | **reveal query** — open the current view's generated DQL in the query escape hatch |
 | `c` | copy the equivalent dtctl command for the current view |
-| `I` / `:investigate` | native terminal only: preview a handoff on supported views; use `alt+i` while typing a DQL draft. Select a target in the preview, press `enter` to confirm, `y` to copy directly, or `esc` to cancel |
+| `I` / `:investigate` | native terminal only: preview a handoff on supported views; use `alt+i` while typing a DQL draft. Select a target in the preview, press `enter` to confirm, `y` to select Copy, or `esc` to cancel |
 | `?` | help overlay (all bindings, per-view) |
 
 **External investigation (native terminal only).** The preview contains bounded identifiers and
@@ -311,13 +311,16 @@ target bar offers [Claude Code](https://code.claude.com/docs/en/deep-links),
 [Cursor](https://cursor.com/docs/reference/deeplinks), and Copy. Use the
 arrow keys (left/right), Tab/Shift+Tab, or `1`–`5` to change the highlight
 and update the full prompt, wrapped for display. Press `enter` to open or copy.
+When opening the preview with `:investigate`, choose a target first; repeated
+`enter` presses alone do not share the prompt.
 The installed app's native URL handler prefills a draft without submitting it.
 The preview shows the local launch folder that would be passed to Claude Code,
 Claude Desktop, or Codex Desktop. Press `f` for a prompt-only link. Unavailable
 or unsafe folders are omitted; Cursor has no folder parameter, and copying
-never includes the launch folder. A target that cannot fit the full prompt is disabled. Use `y` to
-copy instead, including from a remote terminal or for other agents. If the
-terminal fits the prompt but not the target bar, only direct copy is available.
+never includes the launch folder. A target that cannot fit the full prompt is
+disabled. Press `y` to select Copy and review the copy-tagged prompt, then
+`enter` to copy. If the terminal fits the prompt but not the target bar, the
+preview shows the copy-tagged prompt and `y` copies it directly.
 Set the personal environment variable `DTUI_INVESTIGATE_TARGET` to
 `claude-code`, `claude-desktop`, `codex`, or `cursor` to preselect the target.
 Unknown values use Claude Code. The setting does not open a target automatically.

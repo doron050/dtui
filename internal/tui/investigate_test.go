@@ -190,6 +190,31 @@ func TestInvestigationTraceOmitsRawOperation(t *testing.T) {
 	}
 }
 
+func TestInvestigationPaletteEnterRequiresTargetSelection(t *testing.T) {
+	a := testApp(t, "logs")
+	seedRows(t, a, []map[string]any{{"trace_id": "test-trace"}})
+	opened := 0
+	a.opts.OpenURL = func(string) error { opened++; return nil }
+	press(a, key(":"))
+	press(a, key("investigate"))
+	press(a, key("enter"))
+	p := overlayAs[*investigationPicker](t, a)
+	for range 2 {
+		press(a, key("enter"))
+		if opened != 0 || a.overlay != p || !strings.Contains(ansi.Strip(a.View()), "choose a target") {
+			t.Fatal("consecutive Enters must not confirm a target from the palette")
+		}
+	}
+	press(a, key("1"))
+	if opened != 0 || a.overlay != p {
+		t.Fatal("choosing a target must not open it")
+	}
+	press(a, key("enter"))
+	if opened != 1 || a.overlay != nil {
+		t.Fatal("Enter should open the chosen target")
+	}
+}
+
 func TestInvestigationClaudeRequestFailureKeepsCopyFallback(t *testing.T) {
 	a := testApp(t, "logs")
 	seedRows(t, a, []map[string]any{{"timestamp": "2026-07-06T16:17:56Z"}})
@@ -203,10 +228,18 @@ func TestInvestigationClaudeRequestFailureKeepsCopyFallback(t *testing.T) {
 	p.copyPrompt = func(s string) { copied = s }
 	press(a, key("enter"))
 	if !strings.HasPrefix(requested, "claude-cli://open?") || a.overlay != p ||
-		!a.statusErr || a.status != "could not request Claude Code; press y to copy" {
+		!a.statusErr || a.status != "could not request Claude Code; select Copy with y" {
 		t.Fatal("failed launcher request was not surfaced with the copy fallback")
 	}
 	press(a, key("y"))
+	if copied != "" || a.overlay != p || !strings.Contains(ansi.Strip(a.View()), "dtui-investigate:copy") {
+		t.Fatal("y should show the copy-tagged prompt without sharing")
+	}
+	press(a, key("y"))
+	if copied != "" {
+		t.Fatal("repeated y should still require Enter")
+	}
+	press(a, key("enter"))
 	if copied != prompt || a.overlay != nil {
 		t.Fatal("copy fallback did not send the reviewed prompt")
 	}
@@ -664,6 +697,7 @@ func TestInvestigationQueryDraftAndResults(t *testing.T) {
 					press(a, key(action))
 					var sent []string
 					if action == "y" {
+						press(a, key("enter"))
 						sent = copied
 					} else {
 						want = p.target().taggedPrompt(p.prompt)

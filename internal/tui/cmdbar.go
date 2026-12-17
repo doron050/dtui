@@ -120,7 +120,7 @@ func (p *cmdPalette) HandleKey(msg tea.KeyMsg) tea.Cmd {
 		case "preset":
 			return a.applyNamedPreset(arg)
 		case "investigate":
-			return a.openInvestigation()
+			return a.openInvestigation(true)
 		}
 		// Honor the highlighted match (WYSIWYG): the picker shows what enter
 		// opens. An exact name/alias Lookup is only the fallback for a token
@@ -167,7 +167,7 @@ func (a *app) openSpec(spec *catalog.Spec, arg string) tea.Cmd {
 	case "preset":
 		return a.applyNamedPreset(arg)
 	case "investigate":
-		return a.openInvestigation()
+		return a.openInvestigation(true)
 	}
 	return a.jumpTo(spec.Name, arg)
 }
