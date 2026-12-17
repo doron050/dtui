@@ -3,11 +3,56 @@ package catalog
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
 	"strings"
 )
+
+type dashboardDropError struct {
+	paths []string
+}
+
+func (dashboardDropError) Error() string {
+	return "dashboard presentation settings contain unreadable values"
+}
+
+func dashboardDropErrorFor(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	return dashboardDropError{paths: paths}
+}
+
+func dashboardDropPathsForError(err error, path string) []string {
+	var drop dashboardDropError
+	if !errors.As(err, &drop) || len(drop.paths) == 0 {
+		return []string{path}
+	}
+	paths := make([]string, 0, len(drop.paths))
+	for _, relative := range drop.paths {
+		paths = append(paths, joinDashboardPath(path, relative))
+	}
+	return paths
+}
+
+func dashboardRelativeDropPaths(paths []string, prefix string) []string {
+	relative := make([]string, 0, len(paths))
+	for _, path := range paths {
+		switch {
+		case path == prefix:
+			relative = append(relative, "")
+		case strings.HasPrefix(path, prefix+"."):
+			relative = append(relative, strings.TrimPrefix(path, prefix+"."))
+		case strings.HasPrefix(path, prefix+"["):
+			relative = append(relative, strings.TrimPrefix(path, prefix))
+		default:
+			relative = append(relative, path)
+		}
+	}
+	return relative
+}
 
 func dashboardJSONShape(data []byte, first byte) bool {
 	trimmed := bytes.TrimSpace(data)
@@ -445,7 +490,9 @@ func decodeLenientInto(raw json.RawMessage, dst reflect.Value, path string, drop
 
 	if dashboardHasJSONUnmarshaler(dst.Type()) {
 		dst.Set(decoded.Elem())
-		recordDashboardSettingDrop(drops, path)
+		for _, dropPath := range dashboardDropPathsForError(err, path) {
+			recordDashboardSettingDrop(drops, dropPath)
+		}
 		return
 	}
 
@@ -533,6 +580,12 @@ func dashboardHasJSONUnmarshaler(t reflect.Type) bool {
 func joinDashboardPath(parent, child string) string {
 	if parent == "" {
 		return child
+	}
+	if strings.HasPrefix(child, "[") {
+		return parent + child
+	}
+	if child == "" {
+		return parent
 	}
 	return parent + "." + child
 }

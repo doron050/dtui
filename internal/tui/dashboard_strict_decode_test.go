@@ -412,6 +412,73 @@ func TestDashboardVariableDecodeErrorsPropagateTransitively(t *testing.T) {
 	}
 }
 
+func TestDashboardNonQueryVariableInputsDoNotInheritDecodeBlocks(t *testing.T) {
+	var calls []string
+	raw := `{
+		"variables": [
+			{"key":"A","type":"query","input":5},
+			{"key":"B","type":"csv","input":"$A,other","defaultValue":"other"},
+			{"key":"C","type":"text","input":"$A","defaultValue":"literal"},
+			{"key":"D","type":"query","input":"fetch logs | fields value == $A"}
+		],
+		"tiles": {
+			"1":{"type":"data","query":"fetch logs | filter value == $B"},
+			"2":{"type":"data","query":"fetch logs | filter value == $C"},
+			"3":{"type":"data","query":"fetch logs | filter value == $D"}
+		},
+		"layouts": {
+			"1":{"x":0,"y":0,"w":8,"h":1},
+			"2":{"x":8,"y":0,"w":8,"h":1},
+			"3":{"x":16,"y":0,"w":8,"h":1}
+		}
+	}`
+	v := openDashboardJSONForDecodeTest(t, raw, func(dql string) ([]map[string]any, error) {
+		calls = append(calls, dql)
+		return nil, nil
+	})
+
+	for _, key := range []string{"B", "C"} {
+		if _, blocked := v.blockedVars[key]; blocked {
+			t.Errorf("%s variable is incorrectly blocked: %q", key, v.blockedVars[key])
+		}
+	}
+	if got := v.varByKey["B"].options; !slices.Equal(got, []string{"$A", "other"}) {
+		t.Errorf("CSV options = %v, want literal $A and other", got)
+	}
+	if got := v.varByKey["B"].selected; !slices.Equal(got, []string{"other"}) {
+		t.Errorf("CSV selection = %v, want [other]", got)
+	}
+	if got := v.varByKey["C"].selected; !slices.Equal(got, []string{"literal"}) {
+		t.Errorf("text value = %v, want [literal]", got)
+	}
+	if v.varByKey["D"].err == nil || !v.varByKey["D"].resolved {
+		t.Errorf("dependent query variable D = %+v, want settled error", v.varByKey["D"])
+	}
+	if tile := dashboardStateForDecodeTest(t, v, "3"); tile.err == nil || !tile.hasLoaded {
+		t.Errorf("tile depending on D = %+v, want settled block", tile)
+	}
+	for _, id := range []string{"1", "2"} {
+		tile := dashboardStateForDecodeTest(t, v, id)
+		if tile.err != nil || !tile.hasLoaded {
+			t.Errorf("tile %s state = %+v, want dispatched successfully", id, tile)
+		}
+	}
+	if len(calls) != 2 {
+		t.Fatalf("executor calls = %q, want exactly the two independent tiles", calls)
+	}
+	for _, want := range []string{
+		`fetch logs | filter value == "other"`,
+		`fetch logs | filter value == "literal"`,
+	} {
+		if !slices.Contains(calls, want) {
+			t.Errorf("executor calls %q do not contain %q", calls, want)
+		}
+	}
+	if slices.Contains(calls, "fetch logs | fields value == $A") {
+		t.Errorf("blocked dependent variable query was dispatched: %q", calls)
+	}
+}
+
 func TestDashboardObjectDefaultValueBlocksBeforeExecutor(t *testing.T) {
 	var calls []string
 	raw := `{
@@ -522,6 +589,43 @@ func TestDashboardPresentationDropsAreShownOnceAndTruncated(t *testing.T) {
 	_ = v.View(48, 14)
 	if got := len(st.entry.Tile.SettingDrops); got != before {
 		t.Errorf("setting drop count changed across render: before %d after %d", before, got)
+	}
+}
+
+func TestDashboardCustomDecoderDropsShowExactPaths(t *testing.T) {
+	raw := `{
+		"version":21,
+		"tiles":{"1":{"type":"data","query":"fetch logs","visualizationSettings":{
+			"table":{"hiddenColumns":[["status"],5]},
+			"dataMapping":{"x":5,"value":"count"}
+		}}}
+	}`
+	v := openDashboardJSONForDecodeTest(t, raw, func(string) ([]map[string]any, error) {
+		return nil, nil
+	})
+	st := dashboardStateForDecodeTest(t, v, "1")
+	for _, path := range []string{
+		"visualizationSettings.table.hiddenColumns[1]",
+		"visualizationSettings.dataMapping.x",
+	} {
+		if !slices.Contains(st.entry.Tile.SettingDrops, path) {
+			t.Errorf("setting drops = %v, want exact path %q", st.entry.Tile.SettingDrops, path)
+		}
+	}
+	if len(st.entry.Tile.SettingDrops) != 2 {
+		t.Fatalf("setting drops = %v, want exactly two paths", st.entry.Tile.SettingDrops)
+	}
+
+	v.zoomed = true
+	v.focus = 0
+	zoom := ansi.Strip(v.View(120, 14))
+	for _, path := range []string{
+		"visualizationSettings.table.hiddenColumns[1]",
+		"visualizationSettings.dataMapping.x",
+	} {
+		if !strings.Contains(zoom, path) {
+			t.Errorf("zoom output missing %q:\n%s", path, zoom)
+		}
 	}
 }
 

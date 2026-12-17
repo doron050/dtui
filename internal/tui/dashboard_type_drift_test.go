@@ -140,6 +140,34 @@ type dashboardDispatchRequest struct {
 	scanLimitGB    float64
 }
 
+func TestDashboardDocumentDefaultTimeframeReachesExecutor(t *testing.T) {
+	now := time.Date(2026, time.December, 14, 12, 0, 0, 0, time.UTC)
+	previousNow := catalog.Now
+	catalog.Now = func() time.Time { return now }
+	t.Cleanup(func() { catalog.Now = previousNow })
+
+	raw := []byte(`{
+		"settings":{"defaultTimeframe":{"enabled":true,"value":{"from":"now()-5d","to":"now()-2d"}}},
+		"tiles":{"1":{"type":"data","query":"fetch logs | fields timestamp"}}
+	}`)
+	view, requests, err := captureDashboardDocumentDispatch(t, raw)
+	if err != nil {
+		t.Fatalf("load dashboard document: %v", err)
+	}
+	if view.doc == nil || len(requests) != 1 {
+		t.Fatalf("loaded doc=%v, requests=%+v; want one dispatched tile", view.doc != nil, requests)
+	}
+	tf, ok := catalog.ParseDashboardTimeframe("now()-5d", "now()-2d", now)
+	if !ok {
+		t.Fatal("synthetic default timeframe did not parse")
+	}
+	wantStart, wantEnd := catalog.TimeframeBounds(tf, now)
+	if requests[0].timeframeStart != wantStart || requests[0].timeframeEnd != wantEnd {
+		t.Errorf("executor timeframe = %q..%q, want document default %q..%q",
+			requests[0].timeframeStart, requests[0].timeframeEnd, wantStart, wantEnd)
+	}
+}
+
 func TestDashboardGalleryQueryDriftDispatchIsBlockedOrUsed(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dashboard-gallery.json")
 	if err != nil {
@@ -179,11 +207,15 @@ func TestDashboardGalleryQueryDriftDispatchIsBlockedOrUsed(t *testing.T) {
 			if marshalErr != nil {
 				t.Fatalf("%s: marshal baseline: %v", path.path, marshalErr)
 			}
-			baselineDoc, parseErr := catalog.ParseDashboardDoc(baselineRaw)
-			if parseErr != nil {
-				t.Fatalf("%s: parse baseline: %v", path.path, parseErr)
+			if path.scope == "document" {
+				_, baseline, err = captureDashboardDocumentDispatch(t, baselineRaw)
+			} else {
+				baselineDoc, parseErr := catalog.ParseDashboardDoc(baselineRaw)
+				if parseErr != nil {
+					t.Fatalf("%s: parse baseline: %v", path.path, parseErr)
+				}
+				_, baseline, err = captureDashboardDispatch(t, baselineDoc)
 			}
-			_, baseline, err = captureDashboardDispatch(t, baselineDoc)
 			if err != nil {
 				t.Fatalf("%s: load baseline: %v", path.path, err)
 			}
@@ -198,18 +230,33 @@ func TestDashboardGalleryQueryDriftDispatchIsBlockedOrUsed(t *testing.T) {
 				t.Errorf("%s=%s: marshal drifted document: %v", path.path, dashboardDispatchValueLabel(replacement), marshalErr)
 				continue
 			}
-			doc, parseErr := catalog.ParseDashboardDoc(driftedRaw)
-			if parseErr != nil {
-				if !dashboardDispatchParseErrorAllowed(path, parseErr) {
-					t.Errorf("%s=%s: unexpected document error: %v", path.path, dashboardDispatchValueLabel(replacement), parseErr)
+			var doc *catalog.DashboardDoc
+			var view *dashboardView
+			var requests []dashboardDispatchRequest
+			var loadErr error
+			if path.scope == "document" {
+				view, requests, loadErr = captureDashboardDocumentDispatch(t, driftedRaw)
+				doc = view.doc
+				if doc == nil {
+					if !dashboardDispatchParseErrorAllowed(path, loadErr) {
+						t.Errorf("%s=%s: unexpected document load error: %v", path.path, dashboardDispatchValueLabel(replacement), loadErr)
+					}
+					continue
 				}
-				continue
+			} else {
+				var parseErr error
+				doc, parseErr = catalog.ParseDashboardDoc(driftedRaw)
+				if parseErr != nil {
+					if !dashboardDispatchParseErrorAllowed(path, parseErr) {
+						t.Errorf("%s=%s: unexpected document error: %v", path.path, dashboardDispatchValueLabel(replacement), parseErr)
+					}
+					continue
+				}
+				view, requests, loadErr = captureDashboardDispatch(t, doc)
 			}
 			if err := dashboardDispatchMutationDecoded(doc, driftedRoot, path); err != nil {
 				t.Errorf("%s=%s: %v", path.path, dashboardDispatchValueLabel(replacement), err)
 			}
-
-			view, requests, loadErr := captureDashboardDispatch(t, doc)
 			if loadErr != nil {
 				t.Errorf("%s=%s: load drifted document: %v", path.path, dashboardDispatchValueLabel(replacement), loadErr)
 				continue
@@ -716,10 +763,23 @@ func dashboardDispatchBlocked(view *dashboardView, path dashboardDispatchDriftPa
 }
 
 func captureDashboardDispatch(t *testing.T, doc *catalog.DashboardDoc) (*dashboardView, []dashboardDispatchRequest, error) {
+	return captureDashboardDispatchUsingSource(t, doc, nil)
+}
+
+func captureDashboardDocumentDispatch(t *testing.T, raw []byte) (*dashboardView, []dashboardDispatchRequest, error) {
+	return captureDashboardDispatchUsingSource(t, nil, raw)
+}
+
+func captureDashboardDispatchUsingSource(
+	t *testing.T,
+	doc *catalog.DashboardDoc,
+	documentJSON []byte,
+) (*dashboardView, []dashboardDispatchRequest, error) {
 	t.Helper()
 	var requests []dashboardDispatchRequest
 	var requestsMu sync.Mutex
 	ds := &dataSource{
+		sources: map[string]Source{},
 		runOptionsFn: func(_ context.Context, dql string, options exec.DQLExecuteOptions) ([]map[string]any, error) {
 			requestsMu.Lock()
 			requests = append(requests, dashboardDispatchRequest{
@@ -734,13 +794,28 @@ func captureDashboardDispatch(t *testing.T, doc *catalog.DashboardDoc) (*dashboa
 			return nil, nil
 		},
 	}
+	if documentJSON != nil {
+		ds.sources["dashboard-doc"] = func(_ context.Context, _ catalog.Scope, id string) ([]map[string]any, error) {
+			return []map[string]any{{"id": id, "name": "Synthetic dispatch", "content": string(documentJSON)}}, nil
+		}
+	}
 	view := newDashboardView(ds, "dashboard-synthetic-dispatch", "Synthetic dispatch", nil, catalog.DefaultTimeframe)
-	view.doc = doc
-	view.buildTiles()
-	view.initVariables()
 	view.Update(bodySizeMsg{width: 160, height: 1000})
-	view.beginGeneration()
-	driveCmd(view, view.dispatchPendingVarsOrTiles())
+	if documentJSON != nil {
+		driveCmd(view, view.Init())
+	} else {
+		view.doc = doc
+		view.buildTiles()
+		view.initVariables()
+		view.beginGeneration()
+		driveCmd(view, view.dispatchPendingVarsOrTiles())
+	}
+	if view.doc == nil {
+		requestsMu.Lock()
+		recorded := append([]dashboardDispatchRequest(nil), requests...)
+		requestsMu.Unlock()
+		return view, recorded, view.docErr
+	}
 	for index := range view.tiles {
 		view.zoomed = true
 		view.focus = index

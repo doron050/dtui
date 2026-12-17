@@ -196,8 +196,8 @@ func TestDashboardColorRuleInvalidColorSpecsRecordDrops(t *testing.T) {
 	}
 	drops := doc.Tiles["1"].SettingDrops
 	if len(drops) != 2 ||
-		!slices.Contains(drops, "visualizationSettings.coloring.colorRules[0]") ||
-		!slices.Contains(drops, "visualizationSettings.coloring.colorRules[1]") {
+		!slices.Contains(drops, "visualizationSettings.coloring.colorRules[0].customColor") ||
+		!slices.Contains(drops, "visualizationSettings.coloring.colorRules[1].color.Invalid") {
 		t.Fatalf("setting drops = %v, want each unreadable color-rule path once", drops)
 	}
 }
@@ -1343,6 +1343,46 @@ func TestBlockedDashboardVariablesPropagatesRootCauseAndTerminatesCycles(t *test
 	}
 }
 
+func TestDashboardVariableDependenciesAreQueryOnly(t *testing.T) {
+	vars := []DashboardVariable{
+		{Key: "B", Type: "csv", Input: "$A,other", DefaultValue: DashboardValue{"other"}},
+		{Key: "C", Type: "text", Input: "$A", DefaultValue: DashboardValue{"literal"}},
+		{Key: "A", Type: "query", Input: "fetch logs", DecodeErr: "input: want string, got number"},
+		{Key: "D", Type: "query", Input: "fetch logs | filter value == $A"},
+	}
+	blocked := BlockedDashboardVariables(vars)
+	for _, key := range []string{"B", "C"} {
+		if _, ok := blocked[key]; ok {
+			t.Errorf("non-query variable %s inherited a dependency block: %q", key, blocked[key])
+		}
+	}
+	for _, key := range []string{"A", "D"} {
+		if _, ok := blocked[key]; !ok {
+			t.Errorf("query variable %s was not blocked: %#v", key, blocked)
+		}
+	}
+
+	known := map[string]bool{"A": true, "B": true, "C": true}
+	if got := DashboardVariableDeps(vars[0], known); len(got) != 0 {
+		t.Errorf("CSV variable dependencies = %v, want none", got)
+	}
+	if got := DashboardVariableDeps(vars[1], known); len(got) != 0 {
+		t.Errorf("text variable dependencies = %v, want none", got)
+	}
+
+	sorted := SortVariablesByDeps(vars)
+	if got := sorted[0].Key; got != "B" {
+		t.Errorf("CSV input was treated as a dependency edge; first sorted variable = %s", got)
+	}
+	cycles := CyclicVariables([]DashboardVariable{
+		{Key: "B", Type: "csv", Input: "$C"},
+		{Key: "C", Type: "text", Input: "$B"},
+	})
+	if cycles["B"] || cycles["C"] {
+		t.Errorf("literal non-query inputs were treated as a cycle: %#v", cycles)
+	}
+}
+
 func TestCyclicVariables(t *testing.T) {
 	vars := []DashboardVariable{
 		{Key: "First", Type: "query", Input: `fetch spans | filter name == $Second`},
@@ -1465,6 +1505,30 @@ func TestThresholdClassUsesHSLForUnmappedHexColors(t *testing.T) {
 		t.Run(tc.color, func(t *testing.T) {
 			if got := thresholdClass(tc.color); got != tc.want {
 				t.Errorf("thresholdClass(%q) = %q, want %q", tc.color, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveDashboardColorBounded(t *testing.T) {
+	pathological := strings.Repeat("var(--a,", 10000) + "#ff0000" + strings.Repeat(")", 10000)
+	depthNine := strings.Repeat("var(--a, ", 9) + "#ff0000" + strings.Repeat(")", 9)
+	longMalformed := strings.Repeat("var(--a, ", 20) + "#ff0000"
+	for _, tc := range []struct {
+		name  string
+		color string
+		want  string
+	}{
+		{name: "nested fallback", color: "var(--a, var(--b, #ff0000))", want: "#ff0000"},
+		{name: "missing fallback", color: "var(--missing)", want: ""},
+		{name: "depth nine", color: depthNine, want: ""},
+		{name: "length over limit", color: strings.Repeat("x", 257), want: ""},
+		{name: "unbalanced long input", color: longMalformed, want: ""},
+		{name: "pathological nesting", color: pathological, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveDashboardColor(tc.color); got != tc.want {
+				t.Errorf("ResolveDashboardColor() = %q, want %q", got, tc.want)
 			}
 		})
 	}

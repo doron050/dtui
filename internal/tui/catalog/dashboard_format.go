@@ -146,42 +146,92 @@ func thresholdClass(colorSpec string) string {
 
 // ResolveDashboardColor uses the fallback in a CSS var() color expression.
 func ResolveDashboardColor(color string) string {
-	color = strings.TrimSpace(color)
-	for strings.HasPrefix(strings.ToLower(color), "var(") {
-		fallback, ok := dashboardCSSColorFallback(color)
-		if !ok {
-			return ""
-		}
-		color = strings.TrimSpace(fallback)
+	if len(color) > 256 {
+		return ""
 	}
-	return color
+	color = strings.TrimSpace(color)
+	if !dashboardVarFunctionAt(color, 0) {
+		return color
+	}
+
+	type frame struct {
+		openDepth      int
+		fallbackStart  int
+		hasNestedVar   bool
+		nestedFallback string
+	}
+	frames := make([]frame, 0, 8)
+	parenthesisDepth := 0
+	resolved := ""
+	outerEnd := -1
+	for index := 0; index < len(color); {
+		if dashboardVarFunctionAt(color, index) {
+			if len(frames) == 8 {
+				return ""
+			}
+			if len(frames) > 0 {
+				parent := &frames[len(frames)-1]
+				if parent.fallbackStart >= 0 {
+					parent.hasNestedVar = true
+				}
+			}
+			frames = append(frames, frame{
+				openDepth:     parenthesisDepth + 1,
+				fallbackStart: -1,
+			})
+			parenthesisDepth++
+			index += 4
+			continue
+		}
+
+		switch color[index] {
+		case '(':
+			parenthesisDepth++
+		case ',':
+			if len(frames) > 0 {
+				current := &frames[len(frames)-1]
+				if parenthesisDepth == current.openDepth && current.fallbackStart < 0 {
+					current.fallbackStart = index + 1
+				}
+			}
+		case ')':
+			if parenthesisDepth == 0 {
+				return ""
+			}
+			if len(frames) > 0 && parenthesisDepth == frames[len(frames)-1].openDepth {
+				current := frames[len(frames)-1]
+				if current.fallbackStart < 0 {
+					return ""
+				}
+				fallback := strings.TrimSpace(color[current.fallbackStart:index])
+				if current.hasNestedVar {
+					fallback = current.nestedFallback
+				}
+				frames = frames[:len(frames)-1]
+				if len(frames) == 0 {
+					resolved = fallback
+					outerEnd = index + 1
+				} else {
+					frames[len(frames)-1].nestedFallback = fallback
+				}
+			}
+			parenthesisDepth--
+		}
+		index++
+	}
+	if len(frames) != 0 || parenthesisDepth != 0 || outerEnd < 0 ||
+		strings.TrimSpace(color[outerEnd:]) != "" {
+		return ""
+	}
+	return strings.TrimSpace(resolved)
 }
 
-func dashboardCSSColorFallback(value string) (string, bool) {
-	start := strings.IndexByte(value, '(')
-	if start < 0 {
-		return "", false
-	}
-	depth, comma := 1, -1
-	for i := start + 1; i < len(value); i++ {
-		switch value[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				if comma < 0 {
-					return "", true
-				}
-				return value[comma+1 : i], true
-			}
-		case ',':
-			if depth == 1 && comma < 0 {
-				comma = i
-			}
-		}
-	}
-	return "", false
+func dashboardVarFunctionAt(value string, index int) bool {
+	return index+4 <= len(value) &&
+		(value[index] == 'v' || value[index] == 'V') &&
+		(value[index+1] == 'a' || value[index+1] == 'A') &&
+		(value[index+2] == 'r' || value[index+2] == 'R') &&
+		value[index+3] == '('
 }
 
 func thresholdHexRGB(colorSpec string) (uint8, uint8, uint8, bool) {

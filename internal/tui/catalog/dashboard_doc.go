@@ -403,19 +403,16 @@ func (s *DashboardStringList) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &entries); err != nil {
 			return err
 		}
-		dropped := false
-		for _, entry := range entries {
+		var drops []string
+		for index, entry := range entries {
 			var value string
 			if err := json.Unmarshal(entry, &value); err != nil || dashboardJSONKind(entry) != "string" {
-				dropped = true
+				drops = append(drops, fmt.Sprintf("[%d]", index))
 				continue
 			}
 			*s = append(*s, value)
 		}
-		if dropped {
-			return fmt.Errorf("string list contains unreadable entries")
-		}
-		return nil
+		return dashboardDropErrorFor(drops)
 	default:
 		return fmt.Errorf("want string or array, got %s", dashboardJSONKind(data))
 	}
@@ -487,7 +484,7 @@ func (m *DashboardDataMapping) UnmarshalJSON(data []byte) error {
 		m.Y = axes.Y
 	}
 	if len(drops) > 0 {
-		return fmt.Errorf("data mapping contains unreadable fields")
+		return dashboardDropErrorFor(dashboardRelativeDropPaths(drops, "dataMapping"))
 	}
 	return nil
 }
@@ -532,7 +529,7 @@ func (b *DashboardValueBoundaries) UnmarshalJSON(data []byte) error {
 		*field.dst = &bound
 	}
 	if len(drops) > 0 {
-		return fmt.Errorf("value boundaries contain unreadable fields")
+		return dashboardDropErrorFor(dashboardRelativeDropPaths(drops, "valueBoundaries"))
 	}
 	return nil
 }
@@ -598,11 +595,11 @@ func (r *DashboardColorRule) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	dropped := false
+	var drops []string
 	decodeString := func(key string, dst *string) {
 		if value, ok := raw[key]; ok {
 			if dashboardJSONKind(value) != "string" || json.Unmarshal(value, dst) != nil {
-				dropped = true
+				drops = append(drops, key)
 			}
 		}
 	}
@@ -610,21 +607,20 @@ func (r *DashboardColorRule) UnmarshalJSON(data []byte) error {
 	decodeString("comparator", &r.Comparator)
 	decodeString("field", &r.Field)
 	decodeColor := func(key string, dst *DashboardColorSpec) {
-		if value, ok := raw[key]; ok && json.Unmarshal(value, dst) != nil {
-			dropped = true
+		if value, ok := raw[key]; ok {
+			if err := json.Unmarshal(value, dst); err != nil {
+				drops = append(drops, dashboardDropPathsForError(err, key)...)
+			}
 		}
 	}
 	decodeColor("color", &r.Color)
 	decodeColor("customColor", &r.CustomColor)
 	if value, ok := raw["value"]; ok {
 		if err := json.Unmarshal(value, &r.Value); err != nil {
-			dropped = true
+			drops = append(drops, "value")
 		}
 	}
-	if dropped {
-		return fmt.Errorf("color rule contains unreadable fields")
-	}
-	return nil
+	return dashboardDropErrorFor(drops)
 }
 
 // DashboardTableCfg configures table tiles.
@@ -660,12 +656,12 @@ func (t *DashboardTableCfg) UnmarshalJSON(data []byte) error {
 	if value, ok := values["columnOrder"]; ok {
 		var order DashboardStringList
 		if err := json.Unmarshal(value, &order); err != nil {
-			drops = append(drops, "table.columnOrder")
+			drops = append(drops, dashboardDropPathsForError(err, "table.columnOrder")...)
 		}
 		t.ColumnOrder = append([]string(nil), order...)
 	}
 	if len(drops) > 0 {
-		return fmt.Errorf("table contains unreadable fields")
+		return dashboardDropErrorFor(dashboardRelativeDropPaths(drops, "table"))
 	}
 	return nil
 }
@@ -682,27 +678,27 @@ func (paths *DashboardColumnPaths) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	decoded := make(DashboardColumnPaths, 0, len(entries))
-	dropped := false
-	for _, entry := range entries {
+	var drops []string
+	for index, entry := range entries {
 		switch dashboardJSONKind(entry) {
 		case "string":
 			var column string
 			if json.Unmarshal(entry, &column) == nil {
 				decoded = append(decoded, []string{column})
 			} else {
-				dropped = true
+				drops = append(drops, fmt.Sprintf("[%d]", index))
 			}
 		case "array":
 			var rawPath []json.RawMessage
 			if err := json.Unmarshal(entry, &rawPath); err != nil {
-				dropped = true
+				drops = append(drops, fmt.Sprintf("[%d]", index))
 				continue
 			}
 			path := make([]string, 0, len(rawPath))
-			for _, part := range rawPath {
+			for partIndex, part := range rawPath {
 				var column string
 				if dashboardJSONKind(part) != "string" || json.Unmarshal(part, &column) != nil {
-					dropped = true
+					drops = append(drops, fmt.Sprintf("[%d][%d]", index, partIndex))
 					continue
 				}
 				path = append(path, column)
@@ -711,14 +707,11 @@ func (paths *DashboardColumnPaths) UnmarshalJSON(data []byte) error {
 				decoded = append(decoded, path)
 			}
 		default:
-			dropped = true
+			drops = append(drops, fmt.Sprintf("[%d]", index))
 		}
 	}
 	*paths = decoded
-	if dropped {
-		return fmt.Errorf("hidden columns contain unreadable entries")
-	}
-	return nil
+	return dashboardDropErrorFor(drops)
 }
 
 type DashboardSortSpec struct {
@@ -736,11 +729,11 @@ func (s *DashboardSortSpec) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &values); err != nil {
 			return err
 		}
-		dropped := false
+		var drops []string
 		decode := func(key string, dst *string) {
 			if value, ok := values[key]; ok {
 				if dashboardJSONKind(value) != "string" || json.Unmarshal(value, dst) != nil {
-					dropped = true
+					drops = append(drops, key)
 				}
 			}
 		}
@@ -760,35 +753,29 @@ func (s *DashboardSortSpec) UnmarshalJSON(data []byte) error {
 			var ignored string
 			return &ignored
 		}())
-		if dropped {
-			return fmt.Errorf("sort specification contains unreadable fields")
-		}
-		return nil
+		return dashboardDropErrorFor(drops)
 	case "array":
 		var entries []json.RawMessage
 		if err := json.Unmarshal(data, &entries); err != nil {
 			return err
 		}
-		dropped := false
+		var drops []string
 		set := false
-		for _, entry := range entries {
+		for index, entry := range entries {
 			if dashboardJSONKind(entry) != "object" {
-				dropped = true
+				drops = append(drops, fmt.Sprintf("[%d]", index))
 				continue
 			}
 			var spec DashboardSortSpec
 			if err := json.Unmarshal(entry, &spec); err != nil {
-				dropped = true
+				drops = append(drops, dashboardDropPathsForError(err, fmt.Sprintf("[%d]", index))...)
 			}
 			if !set {
 				*s = spec
 				set = true
 			}
 		}
-		if dropped {
-			return fmt.Errorf("sort specification contains unreadable entries")
-		}
-		return nil
+		return dashboardDropErrorFor(drops)
 	default:
 		return fmt.Errorf("sort specification: want object or array, got %s", dashboardJSONKind(data))
 	}
@@ -856,11 +843,11 @@ func (color *DashboardColorSpec) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		decoded := make(DashboardColorSpec)
-		dropped := false
+		var drops []string
 		for key, raw := range values {
 			var text string
 			if dashboardJSONKind(raw) != "string" || json.Unmarshal(raw, &text) != nil {
-				dropped = true
+				drops = append(drops, key)
 				continue
 			}
 			decoded[key] = text
@@ -868,10 +855,8 @@ func (color *DashboardColorSpec) UnmarshalJSON(data []byte) error {
 		if len(decoded) > 0 {
 			*color = decoded
 		}
-		if dropped {
-			return fmt.Errorf("color specification contains unreadable values")
-		}
-		return nil
+		sort.Strings(drops)
+		return dashboardDropErrorFor(drops)
 	default:
 		return fmt.Errorf("color specification: want string or object, got %s", dashboardJSONKind(data))
 	}

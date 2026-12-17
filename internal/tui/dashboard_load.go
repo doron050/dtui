@@ -372,7 +372,7 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 			continue
 		}
 		depsReady := true
-		for _, dep := range catalog.VariableDeps(vs.def.Input, v.knownVarKeys) {
+		for _, dep := range catalog.DashboardVariableDeps(vs.def, v.knownVarKeys) {
 			if dep == vs.def.Key {
 				continue
 			}
@@ -647,7 +647,7 @@ func (v *dashboardView) variableDirtyClosure(dirty map[string]bool) map[string]b
 			if vs.def.Type != "query" || vs.blocked() || vs.pinnedDefault() || dirty[vs.def.Key] {
 				continue
 			}
-			for _, dep := range catalog.VariableDeps(vs.def.Input, v.knownVarKeys) {
+			for _, dep := range catalog.DashboardVariableDeps(vs.def, v.knownVarKeys) {
 				if dirty[dep] {
 					dirty[vs.def.Key] = true
 					changed = true

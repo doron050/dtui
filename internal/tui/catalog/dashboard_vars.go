@@ -216,6 +216,14 @@ func VariableDeps(dql string, knownKeys map[string]bool) []string {
 	return deps
 }
 
+// DashboardVariableDeps returns input dependencies only for query variables.
+func DashboardVariableDeps(variable DashboardVariable, knownKeys map[string]bool) []string {
+	if variable.Type != "query" {
+		return nil
+	}
+	return VariableDeps(variable.Input, knownKeys)
+}
+
 // BlockedDashboardVariables returns a root-cause message for each variable
 // that cannot be resolved because it or one of its dependencies is unreadable.
 func BlockedDashboardVariables(vars []DashboardVariable) map[string]string {
@@ -242,7 +250,7 @@ func BlockedDashboardVariables(vars []DashboardVariable) map[string]string {
 				if blocked[variable.Key] != "" {
 					continue
 				}
-				for _, dependency := range VariableDeps(variable.Input, known) {
+				for _, dependency := range DashboardVariableDeps(variable, known) {
 					root, ok := causes[dependency]
 					if !ok {
 						continue
@@ -276,10 +284,7 @@ func SortVariablesByDeps(vars []DashboardVariable) []DashboardVariable {
 	inDeg := make(map[string]int, len(vars))
 	dependents := make(map[string][]string, len(vars))
 	for _, v := range vars {
-		if v.Type != "query" {
-			continue
-		}
-		for _, dep := range VariableDeps(v.Input, known) {
+		for _, dep := range DashboardVariableDeps(v, known) {
 			if dep == v.Key {
 				continue
 			}
@@ -325,9 +330,7 @@ func CyclicVariables(vars []DashboardVariable) map[string]bool {
 		known[v.Key] = true
 	}
 	for _, v := range vars {
-		if v.Type == "query" {
-			deps[v.Key] = VariableDeps(v.Input, known)
-		}
+		deps[v.Key] = DashboardVariableDeps(v, known)
 	}
 
 	state := make(map[string]uint8, len(vars))
