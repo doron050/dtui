@@ -120,6 +120,44 @@ func TestDashboardLayoutRoundsFractionalCoordinatesAndIgnoresNonNumbers(t *testi
 	}
 }
 
+func TestParseDashboardDocTreatsNullTopLevelCollectionsAsAbsent(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{"tiles": null, "layouts": null, "variables": null}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if doc.Tiles == nil || len(doc.Tiles) != 0 {
+		t.Errorf("tiles = %v, want an empty map", doc.Tiles)
+	}
+	if doc.Layouts == nil || len(doc.Layouts) != 0 {
+		t.Errorf("layouts = %v, want an empty map", doc.Layouts)
+	}
+	if len(doc.Variables) != 0 {
+		t.Errorf("variables = %v, want an empty slice", doc.Variables)
+	}
+}
+
+func TestDashboardDocVersionDecodesNumbersFailSoftly(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		want    int
+	}{
+		{name: "integral float", version: "21.0", want: 21},
+		{name: "fractional", version: "21.5", want: 22},
+		{name: "string", version: `"21"`, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := ParseDashboardDoc([]byte(`{"version":` + tc.version + `}`))
+			if err != nil {
+				t.Fatalf("ParseDashboardDoc: %v", err)
+			}
+			if doc.Version != tc.want {
+				t.Errorf("version = %d, want %d", doc.Version, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseDashboardDocSkipsNonObjectTiles(t *testing.T) {
 	doc, err := ParseDashboardDoc([]byte(`{
 		"tiles": {
@@ -137,6 +175,38 @@ func TestParseDashboardDocSkipsNonObjectTiles(t *testing.T) {
 	}
 	if got := doc.Tiles["1"].Title; got != "synthetic" {
 		t.Errorf("surviving tile title = %q", got)
+	}
+}
+
+func TestParseDashboardDocSkipsNonObjectVariables(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"variables": [5, {"key": "kept", "type": "text", "input": "synthetic"}]
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if len(doc.Variables) != 1 || doc.Variables[0].Key != "kept" {
+		t.Errorf("variables = %+v, want only the object entry", doc.Variables)
+	}
+}
+
+func TestParseDashboardDocSkipsNonObjectLayouts(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"tiles": {"1": {"type": "markdown"}},
+		"layouts": {"1": 5}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if _, ok := doc.Layouts["1"]; ok {
+		t.Fatalf("non-object layout was retained: %+v", doc.Layouts["1"])
+	}
+	entries := doc.OrderedTiles()
+	if len(entries) != 1 {
+		t.Fatalf("tile entries = %d, want 1", len(entries))
+	}
+	if got, want := entries[0].Layout, (DashboardLayout{Y: math.MaxInt32, W: DashboardGridCols, H: 6}); got != want {
+		t.Errorf("tile layout = %+v, want default %+v", got, want)
 	}
 }
 
@@ -174,9 +244,6 @@ func TestParseDashboardDocKeepsTopLevelShapesStrict(t *testing.T) {
 		`{"tiles": [], "layouts": {}, "variables": []}`,
 		`{"tiles": {}, "layouts": [], "variables": []}`,
 		`{"tiles": {}, "layouts": {}, "variables": {}}`,
-		`{"tiles": null, "layouts": {}, "variables": []}`,
-		`{"tiles": {}, "layouts": null, "variables": []}`,
-		`{"tiles": {}, "layouts": {}, "variables": null}`,
 	} {
 		if _, err := ParseDashboardDoc([]byte(raw)); err == nil || !strings.HasPrefix(err.Error(), "parse dashboard JSON:") {
 			t.Errorf("ParseDashboardDoc(%q) error = %v, want parse dashboard JSON error", raw, err)

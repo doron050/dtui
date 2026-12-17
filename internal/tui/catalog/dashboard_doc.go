@@ -45,67 +45,75 @@ func (d *DashboardDoc) UnmarshalJSON(data []byte) error {
 	*d = DashboardDoc{}
 
 	if value, ok := raw["version"]; ok {
-		if err := json.Unmarshal(value, &d.Version); err != nil {
-			return err
+		var version float64
+		if err := json.Unmarshal(value, &version); err == nil {
+			d.Version = int(math.Round(version))
 		}
 	}
 	if value, ok := raw["variables"]; ok {
-		if !dashboardJSONShape(value, '[') {
+		if !dashboardJSONNull(value) && !dashboardJSONShape(value, '[') {
 			return fmt.Errorf("variables must be a JSON array")
 		}
-		var entries []json.RawMessage
-		if err := json.Unmarshal(value, &entries); err != nil {
-			return err
-		}
-		d.Variables = make([]DashboardVariable, 0, len(entries))
-		for _, entry := range entries {
-			var variable DashboardVariable
-			if err := json.Unmarshal(entry, &variable); err != nil {
+		if !dashboardJSONNull(value) {
+			var entries []json.RawMessage
+			if err := json.Unmarshal(value, &entries); err != nil {
 				return err
 			}
-			d.Variables = append(d.Variables, variable)
+			d.Variables = make([]DashboardVariable, 0, len(entries))
+			for _, entry := range entries {
+				if !dashboardJSONShape(entry, '{') {
+					continue
+				}
+				var variable DashboardVariable
+				if err := json.Unmarshal(entry, &variable); err != nil {
+					return err
+				}
+				d.Variables = append(d.Variables, variable)
+			}
 		}
 	}
 	if value, ok := raw["tiles"]; ok {
-		if !dashboardJSONShape(value, '{') {
+		if !dashboardJSONNull(value) && !dashboardJSONShape(value, '{') {
 			return fmt.Errorf("tiles must be a JSON object")
 		}
-		var entries map[string]json.RawMessage
-		if err := json.Unmarshal(value, &entries); err != nil {
-			return err
-		}
-		d.Tiles = make(map[string]DashboardTile, len(entries))
-		for id, entry := range entries {
-			if !dashboardJSONShape(entry, '{') {
-				continue
-			}
-			trimmed := bytes.TrimSpace(entry)
-			if len(trimmed) == 2 && trimmed[0] == '{' && trimmed[1] == '}' {
-				d.Tiles[id] = DashboardTile{}
-				continue
-			}
-			var tile DashboardTile
-			if err := json.Unmarshal(entry, &tile); err != nil {
+		if !dashboardJSONNull(value) {
+			var entries map[string]json.RawMessage
+			if err := json.Unmarshal(value, &entries); err != nil {
 				return err
 			}
-			d.Tiles[id] = tile
+			d.Tiles = make(map[string]DashboardTile, len(entries))
+			for id, entry := range entries {
+				if !dashboardJSONShape(entry, '{') {
+					continue
+				}
+				var tile DashboardTile
+				if err := json.Unmarshal(entry, &tile); err != nil {
+					return err
+				}
+				d.Tiles[id] = tile
+			}
 		}
 	}
 	if value, ok := raw["layouts"]; ok {
-		if !dashboardJSONShape(value, '{') {
+		if !dashboardJSONNull(value) && !dashboardJSONShape(value, '{') {
 			return fmt.Errorf("layouts must be a JSON object")
 		}
-		var entries map[string]json.RawMessage
-		if err := json.Unmarshal(value, &entries); err != nil {
-			return err
-		}
-		d.Layouts = make(map[string]DashboardLayout, len(entries))
-		for id, entry := range entries {
-			var layout DashboardLayout
-			if err := json.Unmarshal(entry, &layout); err != nil {
+		if !dashboardJSONNull(value) {
+			var entries map[string]json.RawMessage
+			if err := json.Unmarshal(value, &entries); err != nil {
 				return err
 			}
-			d.Layouts[id] = layout
+			d.Layouts = make(map[string]DashboardLayout, len(entries))
+			for id, entry := range entries {
+				if !dashboardJSONShape(entry, '{') {
+					continue
+				}
+				var layout DashboardLayout
+				if err := json.Unmarshal(entry, &layout); err != nil {
+					return err
+				}
+				d.Layouts[id] = layout
+			}
 		}
 	}
 	if value, ok := raw["settings"]; ok {
@@ -129,6 +137,10 @@ func (d *DashboardDoc) UnmarshalJSON(data []byte) error {
 func dashboardJSONShape(data []byte, first byte) bool {
 	trimmed := bytes.TrimSpace(data)
 	return len(trimmed) > 0 && trimmed[0] == first
+}
+
+func dashboardJSONNull(data []byte) bool {
+	return bytes.Equal(bytes.TrimSpace(data), []byte("null"))
 }
 
 type DashboardDocContent struct {

@@ -1434,6 +1434,11 @@ repo — the pattern is what generalizes.
   strings, and `range()` buckets as `{start,end}` objects. Timeseries results
   carry numeric arrays that may contain null gaps. `scalar:true` is not a
   valid timeseries parameter.
+- Web-only table settings can have shapes that differ from terminal
+  assumptions: `lineWrapIds` is an array of column-path arrays, and
+  `columnWidths` maps JSON-encoded column paths to fractional pixel widths.
+  `decodeLenient` in `internal/tui/catalog/dashboard_doc.go` keeps nested
+  settings fail-soft for this reason.
 
 **Relied on by:** `internal/tui/dashboard.go`,
 `internal/tui/dashboard_load.go`, `internal/tui/dashboard_render.go`,
