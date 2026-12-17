@@ -85,7 +85,8 @@ func EvalThreshold(val any, rules []DashboardThresholdRule) (string, bool) {
 	strVal := strings.TrimSpace(FormatValue(val))
 	for _, r := range rules {
 		if matchThresholdRule(numVal, isNum, strVal, r) {
-			return thresholdClass(r.Color["Default"]), true
+			color, _ := r.Color.PreferredValue()
+			return thresholdClass(ResolveDashboardColor(color)), true
 		}
 	}
 	return "", false
@@ -121,6 +122,7 @@ func matchThresholdRule(numVal float64, isNum bool, strVal string, r DashboardTh
 }
 
 func thresholdClass(colorSpec string) string {
+	colorSpec = ResolveDashboardColor(colorSpec)
 	low := strings.ToLower(colorSpec)
 	switch {
 	case strings.Contains(low, "emergency"), strings.Contains(low, "critical"), strings.Contains(low, "#9033a3"):
@@ -140,6 +142,46 @@ func thresholdClass(colorSpec string) string {
 		return "accent"
 	}
 	return thresholdHSLClass(r, g, b)
+}
+
+// ResolveDashboardColor uses the fallback in a CSS var() color expression.
+func ResolveDashboardColor(color string) string {
+	color = strings.TrimSpace(color)
+	for strings.HasPrefix(strings.ToLower(color), "var(") {
+		fallback, ok := dashboardCSSColorFallback(color)
+		if !ok {
+			return ""
+		}
+		color = strings.TrimSpace(fallback)
+	}
+	return color
+}
+
+func dashboardCSSColorFallback(value string) (string, bool) {
+	start := strings.IndexByte(value, '(')
+	if start < 0 {
+		return "", false
+	}
+	depth, comma := 1, -1
+	for i := start + 1; i < len(value); i++ {
+		switch value[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				if comma < 0 {
+					return "", true
+				}
+				return value[comma+1 : i], true
+			}
+		case ',':
+			if depth == 1 && comma < 0 {
+				comma = i
+			}
+		}
+	}
+	return "", false
 }
 
 func thresholdHexRGB(colorSpec string) (uint8, uint8, uint8, bool) {

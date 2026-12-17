@@ -90,10 +90,14 @@ Tile type, query, input, base-query key, query settings, timeframe, and
 segments, together with document default timeframes and segments, base-query
 keys and queries, and variable key/type/input/multiple/default values are
 query-affecting and decoded strictly. An unreadable tile is blocked; an
-unreadable variable is marked and blocks dependent tiles; unreadable document
-defaults or base queries fail document parsing. Presentation-only settings
-decode fail-soft, and dropped tile settings are counted in a compact header
-notice only for supported document versions.
+unreadable variable is marked and blocks dependent variables and tiles
+transitively, while independent variables and tiles continue. A variable
+definition without an identifiable key, unreadable document defaults, or
+unreadable base queries fail document parsing. Presentation-only settings use
+`decodeLenientInto` in `internal/tui/catalog/dashboard_decode.go` and decode
+fail-soft. For supported document versions, dropped tile settings are counted
+in a compact header notice; the zoomed tile also lists its dropped paths on one
+dim line.
 
 This decision supersedes the dashboard-tile-rendering clause in
 [ADR-0014](0014-breadth-not-depth.md) and the corresponding vision and design

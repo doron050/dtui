@@ -133,15 +133,181 @@ func TestDashboardThresholdColorDecodeVariants(t *testing.T) {
 	}
 }
 
+func TestDashboardColorRuleColorSpecVariants(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"version": 21,
+		"tiles": {"1": {"visualizationSettings": {"coloring": {"colorRules": [
+			{"colorMode":"custom-color","field":"status","comparator":"=","value":null,"customColor":"#2F6863"},
+			{"colorMode":"custom-color","field":"status","comparator":"=","value":"ready","customColor":{"Default":"var(--dt-color-red-default, #00ff00)"},"colorPalette":"palette","metadata":{"ignored":true},"type":"threshold"},
+			{"colorMode":"color","field":"status","comparator":"=","value":"ready","color":{"Default":"var(--dt-color-blue-default, #ff0000)"}},
+			{"colorMode":"color","field":"status","comparator":"=","value":"ready","color":"#00ff00"}
+		]}}}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	tile := doc.Tiles["1"]
+	if len(tile.SettingDrops) != 0 {
+		t.Fatalf("valid color-rule variants recorded setting drops: %v", tile.SettingDrops)
+	}
+	rules := tile.VisualizationSettings.Coloring.ColorRules
+	if len(rules) != 4 || rules[0].Value != nil {
+		t.Fatalf("decoded color rules = %+v", rules)
+	}
+
+	assertColor := func(index int, want map[string]string) {
+		t.Helper()
+		raw, err := json.Marshal(rules[index].Color)
+		if err != nil {
+			t.Fatalf("marshal color rule %d: %v", index, err)
+		}
+		var got map[string]string
+		if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("color rule %d color = %s (%v), want %v", index, raw, err, want)
+		}
+	}
+	assertCustomColor := func(index int, want map[string]string) {
+		t.Helper()
+		raw, err := json.Marshal(rules[index].CustomColor)
+		if err != nil {
+			t.Fatalf("marshal custom color rule %d: %v", index, err)
+		}
+		var got map[string]string
+		if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("color rule %d custom color = %s (%v), want %v", index, raw, err, want)
+		}
+	}
+	assertCustomColor(0, map[string]string{"Default": "#2F6863"})
+	assertCustomColor(1, map[string]string{"Default": "var(--dt-color-red-default, #00ff00)"})
+	assertColor(2, map[string]string{"Default": "var(--dt-color-blue-default, #ff0000)"})
+	assertColor(3, map[string]string{"Default": "#00ff00"})
+}
+
+func TestDashboardColorRuleInvalidColorSpecsRecordDrops(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"version": 21,
+		"tiles": {"1": {"visualizationSettings": {"coloring": {"colorRules": [
+			{"field":"status","comparator":"=","value":"ready","customColor":5},
+			{"field":"status","comparator":"=","value":"ready","color":{"Default":"green","Invalid":5}}
+		]}}}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	drops := doc.Tiles["1"].SettingDrops
+	if len(drops) != 2 ||
+		!slices.Contains(drops, "visualizationSettings.coloring.colorRules[0]") ||
+		!slices.Contains(drops, "visualizationSettings.coloring.colorRules[1]") {
+		t.Fatalf("setting drops = %v, want each unreadable color-rule path once", drops)
+	}
+}
+
 func TestDashboardColumnPathsDecodeMixedValues(t *testing.T) {
 	var table DashboardTableCfg
-	if err := json.Unmarshal([]byte(`{"hiddenColumns":["Status",["Service","name"],7,["ignored",5],["also-ignored",null]]}`), &table); err != nil {
-		t.Fatalf("unmarshal table settings: %v", err)
+	if err := json.Unmarshal([]byte(`{"hiddenColumns":["Status",["Service","name"],7,["ignored",5],["also-ignored",null]]}`), &table); err == nil {
+		t.Fatal("unmarshal table settings succeeded, want drop error")
 	}
-	if len(table.HiddenColumns) != 2 ||
+	if len(table.HiddenColumns) != 4 ||
 		!slices.Equal(table.HiddenColumns[0], []string{"Status"}) ||
-		!slices.Equal(table.HiddenColumns[1], []string{"Service", "name"}) {
-		t.Errorf("hidden columns = %v, want [[Status] [Service name]]", table.HiddenColumns)
+		!slices.Equal(table.HiddenColumns[1], []string{"Service", "name"}) ||
+		!slices.Equal(table.HiddenColumns[2], []string{"ignored"}) ||
+		!slices.Equal(table.HiddenColumns[3], []string{"also-ignored"}) {
+		t.Errorf("hidden columns = %v, want valid portions of mixed paths", table.HiddenColumns)
+	}
+}
+
+func TestDashboardPresentationDecodersKeepPartialValuesAndReportDrops(t *testing.T) {
+	t.Run("hidden columns", func(t *testing.T) {
+		var table DashboardTableCfg
+		err := json.Unmarshal([]byte(`{"hiddenColumns":[["a"],5]}`), &table)
+		if err == nil {
+			t.Fatal("table decode succeeded, want drop error")
+		}
+		if len(table.HiddenColumns) != 1 || !slices.Equal(table.HiddenColumns[0], []string{"a"}) {
+			t.Fatalf("hidden columns = %v, want [[a]]", table.HiddenColumns)
+		}
+	})
+
+	t.Run("data mapping", func(t *testing.T) {
+		var mapping DashboardDataMapping
+		err := json.Unmarshal([]byte(`{"x":5,"displayedFields":["route"],"value":"count"}`), &mapping)
+		if err == nil {
+			t.Fatal("data mapping decode succeeded, want drop error")
+		}
+		if mapping.Value != "count" || !slices.Equal(mapping.DisplayedFields, []string{"route"}) {
+			t.Fatalf("data mapping = %+v, want retained fields", mapping)
+		}
+	})
+
+	t.Run("color spec", func(t *testing.T) {
+		var color DashboardColorSpec
+		err := json.Unmarshal([]byte(`{"Default":"red","Alternate":5}`), &color)
+		if err == nil || color["Default"] != "red" {
+			t.Fatalf("color = %v, error = %v; want partial map and drop error", color, err)
+		}
+	})
+
+	t.Run("color rule", func(t *testing.T) {
+		var rule DashboardColorRule
+		err := json.Unmarshal([]byte(`{"field":5,"comparator":">","color":"red","value":10}`), &rule)
+		rawColor, marshalErr := json.Marshal(rule.Color)
+		var color map[string]string
+		decodeErr := json.Unmarshal(rawColor, &color)
+		if err == nil || marshalErr != nil || decodeErr != nil ||
+			rule.Comparator != ">" || color["Default"] != "red" || rule.Value != float64(10) {
+			t.Fatalf("rule = %+v, error = %v; want retained valid fields and drop error", rule, err)
+		}
+	})
+
+	t.Run("sort spec", func(t *testing.T) {
+		var sort DashboardSortSpec
+		err := json.Unmarshal([]byte(`{"column":"name","order":5}`), &sort)
+		if err == nil || sort.Field != "name" {
+			t.Fatalf("sort = %+v, error = %v; want partial spec and drop error", sort, err)
+		}
+	})
+
+	t.Run("string list", func(t *testing.T) {
+		var fields DashboardStringList
+		err := json.Unmarshal([]byte(`["a",5,"b"]`), &fields)
+		if err == nil || !slices.Equal(fields, []string{"a", "b"}) {
+			t.Fatalf("fields = %v, error = %v; want retained strings and drop error", fields, err)
+		}
+	})
+
+	t.Run("value boundaries", func(t *testing.T) {
+		var bounds DashboardValueBoundaries
+		err := json.Unmarshal([]byte(`{"min":5,"max":{"mode":"fixed","value":10}}`), &bounds)
+		if err == nil || bounds.Min != nil || bounds.Max == nil || bounds.Max.Value != float64(10) {
+			t.Fatalf("boundaries = %+v, error = %v; want retained maximum and drop error", bounds, err)
+		}
+	})
+}
+
+func TestDashboardPresentationAlternateShapesDoNotRecordDrops(t *testing.T) {
+	doc, err := ParseDashboardDoc([]byte(`{
+		"version":21,
+		"tiles":{"1":{"type":"data","query":"fetch logs","visualizationSettings":{
+			"table":{
+				"hiddenColumns":["Status",["Service","name"]],
+				"columnOrder":"timestamp",
+				"sortBy":[{"column":"time","order":"desc"}]
+			},
+			"dataMapping":{"xAxis":"time","displayedFields":["field"]},
+			"coloring":{"colorRules":[{"colorMode":"threshold","comparator":">","field":"count","color":"#C4233B","value":5}]},
+			"thresholds":[{"field":"count","rules":[
+				{"color":"#E8C069","comparator":">","value":5},
+				{"color":{"Default":"#2F6863","Alternate":"#48936F"},"comparator":"<","value":1}
+			]}],
+			"valueBoundaries":{"min":"auto","max":{"mode":"fixed","value":10}},
+			"chartSettings":{"categoricalBarChartSettings":{"categoryAxis":"status","valueAxis":["count"]}}
+		}}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	if got := doc.Tiles["1"].SettingDrops; len(got) != 0 {
+		t.Fatalf("supported alternate shapes recorded drops: %v", got)
 	}
 }
 
@@ -170,7 +336,10 @@ func TestDashboardVariableDefaultValueKeepsSupportedShapes(t *testing.T) {
 	doc, err := ParseDashboardDoc([]byte(`{
 		"variables": [
 			{"key":"Single","type":"text","defaultValue":"one"},
-			{"key":"Multiple","type":"text","defaultValue":["one","two"]}
+			{"key":"Multiple","type":"text","defaultValue":["one","two"]},
+			{"key":"Number","type":"text","defaultValue":12.5},
+			{"key":"Boolean","type":"text","defaultValue":false},
+			{"key":"Scalars","type":"text","defaultValue":["one",2.5,true,null]}
 		]
 	}`))
 	if err != nil {
@@ -181,6 +350,43 @@ func TestDashboardVariableDefaultValueKeepsSupportedShapes(t *testing.T) {
 	}
 	if got, want := doc.Variables[1].DefaultValue, (DashboardValue{"one", "two"}); !slices.Equal(got, want) {
 		t.Errorf("string-array defaultValue = %v, want %v", got, want)
+	}
+	if got, want := doc.Variables[2].DefaultValue, (DashboardValue{"12.5"}); !slices.Equal(got, want) {
+		t.Errorf("numeric defaultValue = %v, want %v", got, want)
+	}
+	if got, want := doc.Variables[3].DefaultValue, (DashboardValue{"false"}); !slices.Equal(got, want) {
+		t.Errorf("boolean defaultValue = %v, want %v", got, want)
+	}
+	if got, want := doc.Variables[4].DefaultValue, (DashboardValue{"one", "2.5", "true"}); !slices.Equal(got, want) {
+		t.Errorf("scalar-array defaultValue = %v, want %v", got, want)
+	}
+	for _, variable := range doc.Variables {
+		if variable.DecodeErr != "" {
+			t.Errorf("%s defaultValue decode error = %q", variable.Key, variable.DecodeErr)
+		}
+	}
+}
+
+func TestDashboardVariableDefaultValueRejectsComplexShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "object", raw: `{"nested":1}`, want: "defaultValue: want string or array of strings, got object"},
+		{name: "nested array", raw: `[["nested"]]`, want: "defaultValue[0]: want string or scalar, got array"},
+		{name: "array with object", raw: `["valid",{"nested":1}]`, want: "defaultValue[1]: want string or scalar, got object"},
+		{name: "array with array", raw: `["valid",["nested"]]`, want: "defaultValue[1]: want string or scalar, got array"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := ParseDashboardDoc([]byte(`{"variables":[{"key":"Value","type":"text","defaultValue":` + tc.raw + `}]}`))
+			if err != nil {
+				t.Fatalf("ParseDashboardDoc: %v", err)
+			}
+			if got := doc.Variables[0].DecodeErr; got != tc.want {
+				t.Errorf("DecodeErr = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -325,20 +531,26 @@ func TestParseDashboardDocSkipsNonObjectTiles(t *testing.T) {
 	}
 }
 
-func TestParseDashboardDocSkipsNonObjectVariables(t *testing.T) {
-	doc, err := ParseDashboardDoc([]byte(`{
-		"variables": [
-			5,
-			{"type":"text","input":"missing-key"},
-			{"key":5,"type":"text","input":"invalid-key"},
-			{"key": "kept", "type": "text", "input": "synthetic"}
-		]
-	}`))
+func TestParseDashboardDocRejectsUnidentifiableVariables(t *testing.T) {
+	for _, raw := range []string{
+		`{"variables":[5]}`,
+		`{"variables":[{}]}`,
+		`{"variables":[{"key":5}]}`,
+		`{"variables":[{"key":""}]}`,
+	} {
+		_, err := ParseDashboardDoc([]byte(raw))
+		if err == nil || !strings.HasPrefix(err.Error(), "parse dashboard JSON:") ||
+			!strings.Contains(err.Error(), "variables[0]") {
+			t.Errorf("ParseDashboardDoc(%s) error = %v, want path-qualified variables[0] error", raw, err)
+		}
+	}
+
+	doc, err := ParseDashboardDoc([]byte(`{"variables":[{"key":"kept","type":"text"}]}`))
 	if err != nil {
 		t.Fatalf("ParseDashboardDoc: %v", err)
 	}
 	if len(doc.Variables) != 1 || doc.Variables[0].Key != "kept" {
-		t.Errorf("variables = %+v, want only the object entry", doc.Variables)
+		t.Errorf("variables = %+v, want the identifiable entry", doc.Variables)
 	}
 }
 
@@ -403,7 +615,7 @@ func TestParseDashboardDocKeepsTopLevelShapesStrict(t *testing.T) {
 	}
 }
 
-func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
+func TestDashboardGalleryQueryDriftIsStrictOrDecoded(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/dashboard-gallery.json")
 	if err != nil {
 		t.Fatal(err)
@@ -450,7 +662,7 @@ func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
 					}
 					doc, parseErr := ParseDashboardDoc(mutated)
 					if parseErr != nil {
-						if !allowedDashboardDriftError(parseErr) {
+						if !allowedDashboardDriftError(testCase, parseErr) {
 							errors <- fmt.Errorf("%s=%s: unexpected ParseDashboardDoc error: %w", testCase.path, replacement.json, parseErr)
 						}
 						continue
@@ -477,18 +689,31 @@ func TestDashboardGalleryTypeDriftIsFailSoft(t *testing.T) {
 	t.Logf("validated %d dashboard JSON paths with %d type substitutions each", len(paths), len(replacements))
 }
 
-func allowedDashboardDriftError(err error) bool {
+func allowedDashboardDriftError(path dashboardDriftPath, err error) bool {
 	message := err.Error()
-	for _, path := range []string{
-		"settings:",
-		"settings.defaultTimeframe",
-		"settings.defaultSegments",
-		"baseQueries",
-		"content.baseQueries",
-	} {
-		if strings.Contains(message, path) {
-			return true
+	if !strings.HasPrefix(message, "parse dashboard JSON:") {
+		return false
+	}
+	switch path.tokens[0] {
+	case "settings":
+		if len(path.tokens) < 2 {
+			return false
 		}
+		field, _ := path.tokens[1].(string)
+		return (field == "defaultTimeframe" || field == "defaultSegments") &&
+			strings.Contains(message, "settings."+field)
+	case "baseQueries":
+		return strings.Contains(message, "baseQueries")
+	case "content":
+		return len(path.tokens) > 1 && path.tokens[1] == "baseQueries" &&
+			strings.Contains(message, "content.baseQueries")
+	case "variables":
+		if len(path.tokens) < 3 || path.tokens[2] != "key" {
+			return false
+		}
+		index, ok := path.tokens[1].(int)
+		return ok && (strings.Contains(message, fmt.Sprintf("variables[%d]: key", index)) ||
+			strings.Contains(message, fmt.Sprintf("variables[%d].key", index)))
 	}
 	return false
 }
@@ -597,12 +822,6 @@ func assertDashboardQueryDriftUsed(doc *DashboardDoc, mutated map[string]any, te
 		if err := json.Unmarshal(rawValue, &expected); err != nil {
 			return fmt.Errorf("variable field decoded without a variable error")
 		}
-		if expected.Skip {
-			if field == "key" {
-				return nil
-			}
-			return fmt.Errorf("%s caused a variable to be skipped", field)
-		}
 		if index >= len(doc.Variables) {
 			return fmt.Errorf("query-affecting variable disappeared")
 		}
@@ -703,14 +922,34 @@ func dashboardDriftPaths(root map[string]any) []dashboardDriftPath {
 			}
 			sort.Strings(keys)
 			for _, key := range keys {
-				key := key
-				childTokens := append(append([]any(nil), tokens...), key)
-				collect(path+"."+key, childTokens, typed[key])
+				collect(path+"."+key, append(append([]any(nil), tokens...), key), typed[key])
 			}
 		case []any:
 			for index, child := range typed {
-				childTokens := append(append([]any(nil), tokens...), index)
-				collect(fmt.Sprintf("%s[%d]", path, index), childTokens, child)
+				collect(fmt.Sprintf("%s[%d]", path, index), append(append([]any(nil), tokens...), index), child)
+			}
+		}
+	}
+	collectQueries := func(path string, tokens []any, queries any) {
+		paths = append(paths, dashboardDriftPath{path: path, tokens: tokens})
+		entries, ok := queries.([]any)
+		if !ok {
+			return
+		}
+		for index, value := range entries {
+			entry, ok := value.(map[string]any)
+			if !ok {
+				continue
+			}
+			entryTokens := append(append([]any(nil), tokens...), index)
+			entryPath := fmt.Sprintf("%s[%d]", path, index)
+			paths = append(paths, dashboardDriftPath{path: entryPath, tokens: entryTokens})
+			for _, field := range []string{"key", "query"} {
+				if _, ok := entry[field]; ok {
+					paths = append(paths, dashboardDriftPath{
+						path: entryPath + "." + field, tokens: append(append([]any(nil), entryTokens...), field),
+					})
+				}
 			}
 		}
 	}
@@ -722,49 +961,56 @@ func dashboardDriftPaths(root map[string]any) []dashboardDriftPath {
 		}
 		sort.Strings(ids)
 		for _, id := range ids {
-			if tile, ok := tiles[id].(map[string]any); ok {
-				fields := make([]string, 0, len(tile))
-				for field := range tile {
-					fields = append(fields, field)
+			tile, ok := tiles[id].(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, field := range []string{"type", "query", "input", "baseQueryKey"} {
+				if _, ok := tile[field]; ok {
+					paths = append(paths, dashboardDriftPath{
+						path: "tiles." + id + "." + field, tokens: []any{"tiles", id, field},
+					})
 				}
-				sort.Strings(fields)
-				for _, field := range fields {
-					field := field
-					collect("tiles."+id+"."+field, []any{"tiles", id, field}, tile[field])
+			}
+			for _, field := range []string{"querySettings", "timeframe", "segments"} {
+				if value, ok := tile[field]; ok {
+					collect("tiles."+id+"."+field, []any{"tiles", id, field}, value)
 				}
 			}
 		}
 	}
-	if layouts, ok := root["layouts"].(map[string]any); ok {
-		ids := make([]string, 0, len(layouts))
-		for id := range layouts {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			id := id
-			collect("layouts."+id, []any{"layouts", id}, layouts[id])
-		}
-	}
 	if variables, ok := root["variables"].([]any); ok {
-		for index, variable := range variables {
-			collect(fmt.Sprintf("variables[%d]", index), []any{"variables", index}, variable)
+		for index, value := range variables {
+			variable, ok := value.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, field := range []string{"key", "type", "input", "multiple", "defaultValue"} {
+				if _, ok := variable[field]; ok {
+					paths = append(paths, dashboardDriftPath{
+						path:   fmt.Sprintf("variables[%d].%s", index, field),
+						tokens: []any{"variables", index, field},
+					})
+				}
+			}
 		}
 	}
-	if settings, ok := root["settings"]; ok {
-		collect("settings", []any{"settings"}, settings)
+	if settings, ok := root["settings"].(map[string]any); ok {
+		for _, field := range []string{"defaultTimeframe", "defaultSegments"} {
+			if value, ok := settings[field]; ok {
+				collect("settings."+field, []any{"settings", field}, value)
+			}
+		}
 	}
 	if queries, ok := root["baseQueries"]; ok {
-		collect("baseQueries", []any{"baseQueries"}, queries)
+		collectQueries("baseQueries", []any{"baseQueries"}, queries)
 	}
 	if content, ok := root["content"].(map[string]any); ok {
 		if queries, ok := content["baseQueries"]; ok {
-			collect("content.baseQueries", []any{"content", "baseQueries"}, queries)
+			collectQueries("content.baseQueries", []any{"content", "baseQueries"}, queries)
 		}
 	}
-	sort.Slice(paths, func(i, j int) bool {
-		return paths[i].path < paths[j].path
-	})
+	sort.Slice(paths, func(i, j int) bool { return paths[i].path < paths[j].path })
 	return paths
 }
 
@@ -1055,6 +1301,48 @@ func TestSortVariablesByDepsKeepsReadyOrderUntilAllDependenciesResolve(t *testin
 	}
 }
 
+func TestBlockedDashboardVariablesPropagatesRootCauseAndTerminatesCycles(t *testing.T) {
+	vars := []DashboardVariable{
+		{Key: "A", Type: "query", Input: "fetch logs", DecodeErr: "input: want string, got number"},
+		{Key: "B", Type: "query", Input: "fetch logs | filter value == $A"},
+		{Key: "C", Type: "query", Input: "fetch logs | filter value == $B"},
+		{Key: "Independent", Type: "query", Input: "fetch logs"},
+	}
+	blocked := BlockedDashboardVariables(vars)
+	if got, want := blocked["A"], "input: want string, got number"; got != want {
+		t.Errorf("A block reason = %q, want %q", got, want)
+	}
+	for _, key := range []string{"B", "C"} {
+		if got, want := blocked[key], "depends on $A, which can't be read: input: want string, got number"; got != want {
+			t.Errorf("%s block reason = %q, want %q", key, got, want)
+		}
+	}
+	if _, ok := blocked["Independent"]; ok {
+		t.Errorf("independent variable was blocked: %q", blocked["Independent"])
+	}
+
+	cycle := []DashboardVariable{
+		{Key: "First", Type: "query", Input: "fetch logs | filter value == $Second"},
+		{Key: "Second", Type: "query", Input: "fetch logs | filter value == $First"},
+		{Key: "Downstream", Type: "query", Input: "fetch logs | filter value == $First"},
+	}
+	cyclicBlocks := BlockedDashboardVariables(cycle)
+	if len(cyclicBlocks) != 0 {
+		t.Errorf("unreadable-variable blocks = %#v, want pure cycles to use their existing default fallback", cyclicBlocks)
+	}
+	cycle[0].DecodeErr = "input: want string, got number"
+	cyclicBlocks = BlockedDashboardVariables(cycle)
+	for _, key := range []string{"First", "Second", "Downstream"} {
+		want := "input: want string, got number"
+		if key != "First" {
+			want = "depends on $First, which can't be read: " + want
+		}
+		if cyclicBlocks[key] != want {
+			t.Errorf("%s cycle block reason = %q, want terminating root cause", key, cyclicBlocks[key])
+		}
+	}
+}
+
 func TestCyclicVariables(t *testing.T) {
 	vars := []DashboardVariable{
 		{Key: "First", Type: "query", Input: `fetch spans | filter name == $Second`},
@@ -1171,6 +1459,8 @@ func TestThresholdClassUsesHSLForUnmappedHexColors(t *testing.T) {
 		{color: "#1F77B4", want: "accent"},
 		{color: "#abc", want: "accent"},
 		{color: "#zzz", want: "accent"},
+		{color: "var(--dt-colors-charts-status-emergency-default, #2a7453)", want: "ok"},
+		{color: "var(--dt-colors-status-ok-default, #ae132d)", want: "err"},
 	} {
 		t.Run(tc.color, func(t *testing.T) {
 			if got := thresholdClass(tc.color); got != tc.want {

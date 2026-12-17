@@ -17,10 +17,59 @@ import (
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
 
+func TestDashboardColorRuleColorSpecsAndCSSFallback(t *testing.T) {
+	doc, err := catalog.ParseDashboardDoc([]byte(`{
+		"tiles": {"1": {"visualizationSettings": {"coloring": {"colorRules": [
+			{"field":"status","comparator":"=","value":"ready","customColor":"#00ff00"},
+			{"field":"status","comparator":"=","value":"ready","customColor":{"Default":"var(--dt-color-red-default, #00ff00)"}},
+			{"field":"status","comparator":"=","value":"ready","color":{"Default":"var(--dt-color-blue-default, #ff0000)"}},
+			{"field":"status","comparator":"=","value":"ready","color":{"z":"#ff0000","a":"#00ff00"}},
+			{"field":"status","comparator":"=","value":"ready","color":"#00ff00"}
+		]}}}}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseDashboardDoc: %v", err)
+	}
+	rules := doc.Tiles["1"].VisualizationSettings.Coloring.ColorRules
+	for _, tc := range []struct {
+		name string
+		rule int
+		want string
+	}{
+		{name: "string custom color", rule: 0, want: "ok"},
+		{name: "object custom color uses fallback", rule: 1, want: "ok"},
+		{name: "object color uses fallback", rule: 2, want: "crit"},
+		{name: "object color sorts keys", rule: 3, want: "ok"},
+		{name: "string color", rule: 4, want: "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			class, matched := evalDashboardColoring(
+				&catalog.DashboardColoring{ColorRules: []catalog.DashboardColorRule{rules[tc.rule]}},
+				"status",
+				"ready",
+			)
+			if !matched || class != tc.want {
+				t.Errorf("color rule %d = (%q, %t), want (%q, true)", tc.rule, class, matched, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		color string
+		want  string
+	}{
+		{color: "var(--dt-color-red-default, #00ff00)", want: "ok"},
+		{color: "var(--dt-color-blue-default, #ff0000)", want: "crit"},
+	} {
+		if got := dashboardColorClass(tc.color); got != tc.want {
+			t.Errorf("dashboardColorClass(%q) = %q, want %q", tc.color, got, tc.want)
+		}
+	}
+}
+
 func TestDashboardSingleValueColorRulesAndViewNavigation(t *testing.T) {
 	coloring := &catalog.DashboardColoring{ColorRules: []catalog.DashboardColorRule{
-		{Field: "errors", Comparator: "≥", Value: 0, Color: "#00ff00"},
-		{Field: "errors", Comparator: "≥", Value: 50, Color: "#ff0000"},
+		{Field: "errors", Comparator: "≥", Value: 0, Color: catalog.DashboardColorSpec{"Default": "#00ff00"}},
+		{Field: "errors", Comparator: "≥", Value: 50, Color: catalog.DashboardColorSpec{"Default": "#ff0000"}},
 	}}
 	class, ok := evalDashboardColoring(coloring, "errors", "104")
 	if !ok || class != dashboardColorClass("#ff0000") {

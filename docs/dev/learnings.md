@@ -1437,7 +1437,7 @@ repo — the pattern is what generalizes.
 - Web-only table settings can have shapes that differ from terminal
   assumptions: `lineWrapIds` is an array of column-path arrays, and
   `columnWidths` maps JSON-encoded column paths to fractional pixel widths.
-  `decodeLenientInto` in `internal/tui/catalog/dashboard_doc.go` keeps nested
+  `decodeLenientInto` in `internal/tui/catalog/dashboard_decode.go` keeps nested
   settings fail-soft for this reason.
 
 **Relied on by:** `internal/tui/dashboard.go`,

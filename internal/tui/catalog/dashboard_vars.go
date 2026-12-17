@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -15,7 +16,6 @@ type DashboardVariable struct {
 	Version      int            `json:"version"`
 	Key          string         `json:"key"`
 	DecodeErr    string         `json:"-"`
-	Skip         bool           `json:"-"`
 	Type         string         `json:"type"` // "query", "text", "csv", "code"
 	Visible      *bool          `json:"visible,omitempty"`
 	Editable     *bool          `json:"editable,omitempty"`
@@ -31,13 +31,17 @@ func (v *DashboardVariable) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if values == nil {
-		v.Skip = true
-		return nil
+		return fmt.Errorf("want object, got %s", dashboardJSONKind(data))
 	}
 	key, ok := values["key"]
-	if !ok || decodeDashboardString(key, "key", &v.Key) != nil || v.Key == "" {
-		v.Skip = true
-		return nil
+	if !ok {
+		return dashboardMissingError("key")
+	}
+	if err := decodeDashboardString(key, "key", &v.Key); err != nil {
+		return err
+	}
+	if v.Key == "" {
+		return fmt.Errorf("key: want non-empty string")
 	}
 	for _, field := range []struct {
 		name string
@@ -62,7 +66,7 @@ func (v *DashboardVariable) UnmarshalJSON(data []byte) error {
 	}
 	if raw, ok := values["defaultValue"]; ok {
 		if err := json.Unmarshal(raw, &v.DefaultValue); err != nil {
-			v.setDecodeErr(fmt.Errorf("defaultValue: invalid value"))
+			v.setDecodeErr(err)
 		}
 	}
 	if raw, ok := values["version"]; ok {
@@ -99,47 +103,85 @@ func (v DashboardVariable) IsMultiple() bool {
 }
 
 // DashboardValue unmarshals a variable defaultValue that Dynatrace encodes as
-// a single string, a string array, or null.
+// a string, scalar, or array of strings and scalars.
 type DashboardValue []string
 
-// UnmarshalJSON accepts a JSON string, array of strings, or null.
+// UnmarshalJSON accepts strings, scalar values, and arrays of scalars.
 func (v *DashboardValue) UnmarshalJSON(data []byte) error {
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" || trimmed == "null" {
+	*v = nil
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("defaultValue: want string or array of strings, got invalid")
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
 		*v = nil
 		return nil
 	}
-	if strings.HasPrefix(trimmed, "[") {
-		var arr []string
-		if err := json.Unmarshal(data, &arr); err != nil {
-			// Tolerate arrays containing numbers/booleans.
-			var raw []any
-			if err2 := json.Unmarshal(data, &raw); err2 != nil {
-				return err
-			}
-			arr = make([]string, 0, len(raw))
-			for _, elem := range raw {
-				if elem != nil {
-					arr = append(arr, fmt.Sprintf("%v", elem))
+	if dashboardJSONKind(trimmed) == "array" {
+		var elements []json.RawMessage
+		if err := json.Unmarshal(trimmed, &elements); err != nil {
+			return fmt.Errorf("defaultValue: want a string array: %w", err)
+		}
+		values := make(DashboardValue, 0, len(elements))
+		for index, element := range elements {
+			switch dashboardJSONKind(element) {
+			case "string":
+				var value string
+				if err := json.Unmarshal(element, &value); err != nil {
+					return fmt.Errorf("defaultValue[%d]: invalid string: %w", index, err)
 				}
+				values = append(values, value)
+			case "number", "boolean":
+				value, err := dashboardScalarString(element)
+				if err != nil {
+					return fmt.Errorf("defaultValue[%d]: invalid scalar", index)
+				}
+				values = append(values, value)
+			case "null":
+			default:
+				return fmt.Errorf("defaultValue[%d]: want string or scalar, got %s", index, dashboardJSONKind(element))
 			}
 		}
-		*v = arr
+		*v = values
 		return nil
 	}
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		var anyVal any
-		if err2 := json.Unmarshal(data, &anyVal); err2 != nil {
-			return err
+	switch dashboardJSONKind(trimmed) {
+	case "string":
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return fmt.Errorf("defaultValue: invalid string: %w", err)
 		}
-		if anyVal != nil {
-			*v = []string{fmt.Sprintf("%v", anyVal)}
-		}
+		*v = DashboardValue{value}
 		return nil
+	case "number", "boolean":
+		value, err := dashboardScalarString(trimmed)
+		if err != nil {
+			return fmt.Errorf("defaultValue: invalid scalar")
+		}
+		*v = DashboardValue{value}
+		return nil
+	default:
+		return fmt.Errorf("defaultValue: want string or array of strings, got %s", dashboardJSONKind(trimmed))
 	}
-	*v = []string{s}
-	return nil
+}
+
+func dashboardScalarString(raw json.RawMessage) (string, error) {
+	switch dashboardJSONKind(raw) {
+	case "boolean":
+		var value bool
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", err
+		}
+		return strconv.FormatBool(value), nil
+	case "number":
+		var value float64
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", err
+		}
+		return strconv.FormatFloat(value, 'g', -1, 64), nil
+	default:
+		return "", fmt.Errorf("not a scalar")
+	}
 }
 
 // IsWildcard reports whether the value slice holds Dynatrace's "all selected"
@@ -172,6 +214,49 @@ func VariableDeps(dql string, knownKeys map[string]bool) []string {
 		}
 	}
 	return deps
+}
+
+// BlockedDashboardVariables returns a root-cause message for each variable
+// that cannot be resolved because it or one of its dependencies is unreadable.
+func BlockedDashboardVariables(vars []DashboardVariable) map[string]string {
+	type cause struct {
+		key     string
+		message string
+	}
+
+	blocked := make(map[string]string)
+	causes := make(map[string]cause)
+	known := make(map[string]bool, len(vars))
+	for _, variable := range vars {
+		known[variable.Key] = true
+		if variable.DecodeErr != "" {
+			blocked[variable.Key] = variable.DecodeErr
+			causes[variable.Key] = cause{key: variable.Key, message: variable.DecodeErr}
+		}
+	}
+
+	propagate := func() {
+		for changed := true; changed; {
+			changed = false
+			for _, variable := range vars {
+				if blocked[variable.Key] != "" {
+					continue
+				}
+				for _, dependency := range VariableDeps(variable.Input, known) {
+					root, ok := causes[dependency]
+					if !ok {
+						continue
+					}
+					blocked[variable.Key] = fmt.Sprintf("depends on $%s, which can't be read: %s", root.key, root.message)
+					causes[variable.Key] = root
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	propagate()
+	return blocked
 }
 
 // SortVariablesByDeps orders variables so any variable referenced by another

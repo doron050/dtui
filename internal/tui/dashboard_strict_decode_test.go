@@ -349,6 +349,90 @@ func TestDashboardInvalidVariableBlocksDependentTilesOnly(t *testing.T) {
 	}
 }
 
+func TestDashboardVariableDecodeErrorsPropagateTransitively(t *testing.T) {
+	var calls []string
+	raw := `{
+		"variables": [
+			{"key":"A","type":"query","input":5},
+			{"key":"B","type":"query","input":"fetch logs | filter service == $A | fields dependent_option"},
+			{"key":"C","type":"query","input":"fetch logs | fields independent_option"}
+		],
+		"tiles": {
+			"1": {"type":"data","query":"fetch logs | filter service == $B"},
+			"2": {"type":"data","query":"fetch logs | filter service == $C"}
+		},
+		"layouts": {"1":{"x":0,"y":0,"w":12,"h":1},"2":{"x":12,"y":0,"w":12,"h":1}}
+	}`
+	v := openDashboardJSONForDecodeTest(t, raw, func(dql string) ([]map[string]any, error) {
+		calls = append(calls, dql)
+		if strings.Contains(dql, "independent_option") {
+			return []map[string]any{{"independent_option": "synthetic"}}, nil
+		}
+		return []map[string]any{{"value": "1"}}, nil
+	})
+
+	for _, key := range []string{"A", "B"} {
+		vs := v.varByKey[key]
+		if vs == nil || vs.err == nil || !vs.resolved || vs.loading {
+			t.Errorf("%s variable state = %+v, want settled error", key, vs)
+		}
+	}
+	bar := ansi.Strip(v.renderVarsBar(120))
+	for _, marker := range []string{"$A=err", "$B=err"} {
+		if !strings.Contains(bar, marker) {
+			t.Errorf("variable error marker %q missing from %q", marker, bar)
+		}
+	}
+
+	root := v.varByKey["A"].err.Error()
+	dependent := dashboardStateForDecodeTest(t, v, "1")
+	if dependent.err == nil || !dependent.hasLoaded ||
+		!strings.Contains(dependent.err.Error(), "variable $B can't be read: depends on $A, which can't be read: "+root) {
+		t.Errorf("dependent tile state = %+v, want settled root-cause error", dependent)
+	}
+	independent := dashboardStateForDecodeTest(t, v, "2")
+	if independent.err != nil || !independent.hasLoaded {
+		t.Errorf("independent tile state = %+v, want successful load", independent)
+	}
+
+	sawIndependentVariable, sawIndependentTile := false, false
+	for _, dql := range calls {
+		if strings.Contains(dql, "fields dependent_option") || strings.Contains(dql, "filter service == $B") {
+			t.Errorf("blocked query was dispatched: %q", dql)
+		}
+		if strings.Contains(dql, "independent_option") {
+			sawIndependentVariable = true
+		}
+		if strings.Contains(dql, `filter service == "synthetic"`) {
+			sawIndependentTile = true
+		}
+	}
+	if !sawIndependentVariable || !sawIndependentTile {
+		t.Errorf("calls = %q, want independent variable and tile queries", calls)
+	}
+}
+
+func TestDashboardObjectDefaultValueBlocksBeforeExecutor(t *testing.T) {
+	var calls []string
+	raw := `{
+		"variables": [{"key":"A","type":"query","input":"fetch logs | fields option","defaultValue":{"invalid":"object"}}],
+		"tiles": {"1":{"type":"data","query":"fetch logs | filter service == $A"}}
+	}`
+	v := openDashboardJSONForDecodeTest(t, raw, func(dql string) ([]map[string]any, error) {
+		calls = append(calls, dql)
+		return []map[string]any{{"option": "synthetic"}}, nil
+	})
+	if len(calls) != 0 {
+		t.Errorf("executor calls = %q, want none for an unreadable defaultValue", calls)
+	}
+	if vs := v.varByKey["A"]; vs == nil || vs.err == nil {
+		t.Errorf("variable state = %+v, want visible decode error", vs)
+	}
+	if tile := dashboardStateForDecodeTest(t, v, "1"); tile.err == nil || !strings.Contains(tile.err.Error(), "defaultValue: want string or array of strings, got object") {
+		t.Errorf("tile state = %+v, want defaultValue root cause", tile)
+	}
+}
+
 func TestDashboardOversizedFloatLayoutsRenderWithoutPanic(t *testing.T) {
 	raw := `{
 		"tiles": {

@@ -78,7 +78,7 @@ func (v *dashboardView) Suspend() {
 		st.queued = false
 	}
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.resolved {
+		if vs.def.Type == "query" && !vs.blocked() && !vs.resolved {
 			vs.loading = false
 		}
 	}
@@ -180,7 +180,7 @@ func (v *dashboardView) queryVariablesWithChangedFingerprint() map[string]bool {
 	dirty := make(map[string]bool)
 	fingerprint := dashboardVariableLoadFingerprint(v.tf, v.variableQuerySegments())
 	for _, vs := range v.vars {
-		if vs.def.Type != "query" || vs.def.DecodeErr != "" || vs.pinnedDefault() {
+		if vs.def.Type != "query" || vs.blocked() || vs.pinnedDefault() {
 			continue
 		}
 		vs.queryFingerprint = fingerprint
@@ -213,14 +213,24 @@ func (v *dashboardView) buildTiles() {
 func (v *dashboardView) initVariables() {
 	sorted := catalog.SortVariablesByDeps(v.doc.Variables)
 	cyclic := catalog.CyclicVariables(v.doc.Variables)
+	v.knownVarKeys = make(map[string]bool, len(v.doc.Variables))
+	for _, def := range v.doc.Variables {
+		v.knownVarKeys[def.Key] = true
+	}
+	v.blockedVars = catalog.BlockedDashboardVariables(v.doc.Variables)
 	v.vars = make([]*dashVarState, 0, len(sorted))
 	v.varByKey = make(map[string]*dashVarState, len(sorted))
 	v.tileQueriesPrepared = false
 	for _, def := range sorted {
 		vs := &dashVarState{def: def}
-		if def.DecodeErr != "" {
-			vs.err = fmt.Errorf("%s", def.DecodeErr)
+		if reason, blocked := v.blockedVars[def.Key]; blocked {
+			vs.blockedReason = reason
+			vs.err = fmt.Errorf("%s", reason)
 			vs.resolved = true
+			if cyclic[def.Key] {
+				applyDefaultSelection(vs)
+				vs.cycle = true
+			}
 			v.vars = append(v.vars, vs)
 			v.varByKey[def.Key] = vs
 			continue
@@ -317,7 +327,7 @@ func (v *dashboardView) reloadVarsAndTiles() tea.Cmd {
 		st.loading = false
 	}
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() {
+		if vs.def.Type == "query" && !vs.blocked() && !vs.pinnedDefault() {
 			vs.resolved = false
 			vs.loading = false
 			vs.err = nil
@@ -342,17 +352,13 @@ func (v *dashboardView) resolvedVarMap() map[string]catalog.DashboardVarValue {
 }
 
 func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
-	known := make(map[string]bool, len(v.vars))
-	for _, vs := range v.vars {
-		known[vs.def.Key] = true
-	}
 	var cmds []tea.Cmd
 	start, end := catalog.TimeframeBounds(v.tf, v.generationTime())
 	segments := v.variableQuerySegments()
 	fingerprint := dashboardVariableLoadFingerprint(v.tf, segments)
 
 	for _, vs := range v.vars {
-		if vs.def.Type != "query" || vs.def.DecodeErr != "" || vs.resolved || vs.pinnedDefault() || vs.loading {
+		if vs.def.Type != "query" || vs.blocked() || vs.resolved || vs.pinnedDefault() || vs.loading {
 			continue
 		}
 		vs.queryFingerprint = fingerprint
@@ -366,7 +372,7 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 			continue
 		}
 		depsReady := true
-		for _, dep := range catalog.VariableDeps(vs.def.Input, known) {
+		for _, dep := range catalog.VariableDeps(vs.def.Input, v.knownVarKeys) {
 			if dep == vs.def.Key {
 				continue
 			}
@@ -417,8 +423,8 @@ func (v *dashboardView) prepareTileQueries() {
 			st.hasLoaded = true
 			continue
 		}
-		if err := v.tileVariableDecodeError(st); err != nil {
-			st.err = err
+		if reason := v.tileBlockedReason(st); reason != "" {
+			st.err = fmt.Errorf("%s", reason)
 			st.loading = false
 			st.queued = false
 			st.hasLoaded = true
@@ -470,11 +476,7 @@ func (v *dashboardView) prepareTileQueries() {
 }
 
 func (v *dashboardView) tileVariablesResolved(st *tileRenderState) bool {
-	known := make(map[string]bool, len(v.vars))
-	for _, vs := range v.vars {
-		known[vs.def.Key] = true
-	}
-	for _, dep := range catalog.VariableDeps(v.doc.QueryForTile(st.entry.Tile), known) {
+	for _, dep := range catalog.VariableDeps(v.doc.QueryForTile(st.entry.Tile), v.knownVarKeys) {
 		if vs := v.varByKey[dep]; vs != nil && !vs.resolved {
 			return false
 		}
@@ -482,21 +484,17 @@ func (v *dashboardView) tileVariablesResolved(st *tileRenderState) bool {
 	return true
 }
 
-func (v *dashboardView) tileVariableDecodeError(st *tileRenderState) error {
+func (v *dashboardView) tileBlockedReason(st *tileRenderState) string {
 	if v.doc == nil {
-		return nil
-	}
-	known := make(map[string]bool, len(v.vars))
-	for _, vs := range v.vars {
-		known[vs.def.Key] = true
+		return ""
 	}
 	query := v.doc.QueryForTile(st.entry.Tile)
-	for _, dep := range catalog.VariableDeps(query, known) {
-		if vs := v.varByKey[dep]; vs != nil && vs.def.DecodeErr != "" {
-			return fmt.Errorf("variable $%s can't be read: %s", dep, vs.def.DecodeErr)
+	for _, dep := range catalog.VariableDeps(query, v.knownVarKeys) {
+		if reason, blocked := v.blockedVars[dep]; blocked {
+			return fmt.Sprintf("variable $%s can't be read: %s", dep, reason)
 		}
 	}
-	return nil
+	return ""
 }
 
 func (v *dashboardView) visibleTileIndices() []int {
@@ -557,7 +555,7 @@ func (v *dashboardView) scheduleVisibleTilesWithQueuePolicy(eligible map[int]boo
 			continue
 		}
 		st := v.tiles[idx]
-		if st.entry.Tile.DecodeErr != "" || v.tileVariableDecodeError(st) != nil {
+		if st.entry.Tile.DecodeErr != "" || v.tileBlockedReason(st) != "" {
 			continue
 		}
 		if st.entry.Tile.Type != "data" || !v.tileVariablesResolved(st) ||
@@ -603,8 +601,8 @@ func (v *dashboardView) dispatchTiles() tea.Cmd {
 			st.hasLoaded = true
 			continue
 		}
-		if err := v.tileVariableDecodeError(st); err != nil {
-			st.err = err
+		if reason := v.tileBlockedReason(st); reason != "" {
+			st.err = fmt.Errorf("%s", reason)
 			st.hasLoaded = true
 			continue
 		}
@@ -630,7 +628,7 @@ func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 	v.beginGeneration()
 	dirty := map[string]bool{changedKey: true}
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() && vs.loading {
+		if vs.def.Type == "query" && !vs.blocked() && !vs.pinnedDefault() && vs.loading {
 			vs.loading = false
 			vs.loadingFingerprint = ""
 		}
@@ -643,17 +641,13 @@ func (v *dashboardView) recomputeAfterVarChange(changedKey string) tea.Cmd {
 }
 
 func (v *dashboardView) variableDirtyClosure(dirty map[string]bool) map[string]bool {
-	known := make(map[string]bool, len(v.vars))
-	for _, vs := range v.vars {
-		known[vs.def.Key] = true
-	}
 	for changed := true; changed; {
 		changed = false
 		for _, vs := range v.vars {
-			if vs.def.Type != "query" || vs.def.DecodeErr != "" || vs.pinnedDefault() || dirty[vs.def.Key] {
+			if vs.def.Type != "query" || vs.blocked() || vs.pinnedDefault() || dirty[vs.def.Key] {
 				continue
 			}
-			for _, dep := range catalog.VariableDeps(vs.def.Input, known) {
+			for _, dep := range catalog.VariableDeps(vs.def.Input, v.knownVarKeys) {
 				if dirty[dep] {
 					dirty[vs.def.Key] = true
 					changed = true
@@ -667,7 +661,7 @@ func (v *dashboardView) variableDirtyClosure(dirty map[string]bool) map[string]b
 
 func (v *dashboardView) resetDirtyQueryVariables(dirty map[string]bool) {
 	for _, vs := range v.vars {
-		if vs.def.Type != "query" || vs.def.DecodeErr != "" || vs.pinnedDefault() || !dirty[vs.def.Key] {
+		if vs.def.Type != "query" || vs.blocked() || vs.pinnedDefault() || !dirty[vs.def.Key] {
 			continue
 		}
 		vs.resolved = false
@@ -678,15 +672,11 @@ func (v *dashboardView) resetDirtyQueryVariables(dirty map[string]bool) {
 }
 
 func (v *dashboardView) invalidateTilesForDirtyVariables(dirty map[string]bool) {
-	known := make(map[string]bool, len(v.vars))
-	for _, vs := range v.vars {
-		known[vs.def.Key] = true
-	}
 	for _, st := range v.tiles {
 		if st.entry.Tile.Type != "data" {
 			continue
 		}
-		for _, dep := range catalog.VariableDeps(v.doc.QueryForTile(st.entry.Tile), known) {
+		for _, dep := range catalog.VariableDeps(v.doc.QueryForTile(st.entry.Tile), v.knownVarKeys) {
 			if dirty[dep] {
 				st.hasLoaded = false
 				st.records = nil

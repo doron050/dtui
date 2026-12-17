@@ -650,9 +650,9 @@ func TestDashboardCategoryRenderersHandleEmptyAndNegativeRows(t *testing.T) {
 
 func TestDashboardColorAndLineFittingBoundaries(t *testing.T) {
 	rules := &catalog.DashboardColoring{ColorRules: []catalog.DashboardColorRule{
-		{Field: "cpu", Comparator: ">=", Value: "0", Color: "green"},
-		{Field: "CPU", Comparator: "gte", Value: "5", CustomColor: map[string]any{"Default": "#ff0000"}},
-		{Field: "memory", Comparator: ">", Value: 0, Color: "blue"},
+		{Field: "cpu", Comparator: ">=", Value: "0", Color: catalog.DashboardColorSpec{"Default": "green"}},
+		{Field: "CPU", Comparator: "gte", Value: "5", CustomColor: catalog.DashboardColorSpec{"Default": "#ff0000"}},
+		{Field: "memory", Comparator: ">", Value: 0, Color: catalog.DashboardColorSpec{"Default": "blue"}},
 	}}
 	if class, matched := evalDashboardColoring(rules, "cpu", "6"); !matched || class != "crit" {
 		t.Errorf("ordered dashboard coloring = (%q, %v), want last matching red rule", class, matched)

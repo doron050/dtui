@@ -35,8 +35,13 @@ type dashVarState struct {
 	resolved           bool
 	loading            bool
 	err                error
+	blockedReason      string
 	cycle              bool
 	budgetFallback     bool
+}
+
+func (vs *dashVarState) blocked() bool {
+	return vs.blockedReason != ""
 }
 
 func (vs *dashVarState) pinnedDefault() bool {
@@ -75,8 +80,10 @@ type dashboardView struct {
 	docLoading bool
 	docErr     error
 
-	vars     []*dashVarState
-	varByKey map[string]*dashVarState
+	vars         []*dashVarState
+	varByKey     map[string]*dashVarState
+	knownVarKeys map[string]bool
+	blockedVars  map[string]string
 
 	tiles               []*tileRenderState
 	rowIndices          [][]int // visual layout rows -> indices into tiles
@@ -136,7 +143,7 @@ func (v *dashboardView) Refresh() tea.Cmd {
 		if v.doc != nil {
 			v.invalidateTileQueries()
 			for _, vs := range v.vars {
-				if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() {
+				if vs.def.Type == "query" && !vs.blocked() && !vs.pinnedDefault() {
 					vs.resolved = false
 					vs.loading = false
 					vs.err = nil
@@ -162,7 +169,7 @@ func (v *dashboardView) Refresh() tea.Cmd {
 	v.beginGeneration()
 	hasPendingVariable := false
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() && vs.loading {
+		if vs.def.Type == "query" && !vs.blocked() && !vs.pinnedDefault() && vs.loading {
 			vs.loading = false
 			vs.resolved = false
 			vs.err = nil
@@ -172,7 +179,7 @@ func (v *dashboardView) Refresh() tea.Cmd {
 	v.resetDirtyQueryVariables(dirtyVariables)
 	v.invalidateTilesForDirtyVariables(dirtyVariables)
 	for _, vs := range v.vars {
-		if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() && !vs.resolved {
+		if vs.def.Type == "query" && !vs.blocked() && !vs.pinnedDefault() && !vs.resolved {
 			hasPendingVariable = true
 		}
 	}
@@ -191,7 +198,7 @@ func (v *dashboardView) SetTimeframe(tf catalog.Timeframe) tea.Cmd {
 		if v.doc != nil {
 			v.invalidateTileQueries()
 			for _, vs := range v.vars {
-				if vs.def.Type == "query" && vs.def.DecodeErr == "" && !vs.pinnedDefault() {
+				if vs.def.Type == "query" && !vs.blocked() && !vs.pinnedDefault() {
 					vs.resolved = false
 					vs.loading = false
 					vs.err = nil

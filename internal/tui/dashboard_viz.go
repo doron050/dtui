@@ -285,24 +285,18 @@ func evalDashboardColoring(coloring *catalog.DashboardColoring, field string, va
 		if !dashboardColorRuleMatches(val, rule.Comparator, rule.Value) {
 			continue
 		}
-		color := rule.Color
-		if len(rule.CustomColor) > 0 {
-			if value, ok := rule.CustomColor["Default"]; ok {
-				color = fmt.Sprint(value)
-			} else {
-				for _, value := range rule.CustomColor {
-					color = fmt.Sprint(value)
-					break
-				}
-			}
+		color, hasCustomColor := rule.CustomColor.PreferredValue()
+		if !hasCustomColor {
+			color, _ = rule.Color.PreferredValue()
 		}
-		class = dashboardColorClass(strings.ToLower(color))
+		class = dashboardColorClass(color)
 		matched = true
 	}
 	return class, matched
 }
 
 func dashboardColorClass(color string) string {
+	color = strings.ToLower(catalog.ResolveDashboardColor(color))
 	switch {
 	case strings.Contains(color, "red"):
 		return "crit"
