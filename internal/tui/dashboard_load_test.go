@@ -307,6 +307,11 @@ func TestDashboardLoadedTilesDoNotRedispatchOnUpdates(t *testing.T) {
 }
 
 func TestDashboardSuspendCancelsAndResumesVisibleTiles(t *testing.T) {
+	previousNow := catalog.Now
+	now := time.Date(2026, time.December, 14, 12, 0, 0, 0, time.UTC)
+	catalog.Now = func() time.Time { return now }
+	t.Cleanup(func() { catalog.Now = previousNow })
+
 	var mu sync.Mutex
 	queryCounts := map[string]int{}
 	started := make(chan context.Context, 1)
