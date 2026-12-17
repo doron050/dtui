@@ -79,6 +79,154 @@ func newDashboardVariableTestView(t *testing.T, runFn func(string) ([]map[string
 	return v
 }
 
+func TestDashboardLoadBeginGenerationRecreatesViewContextAndAdvancesSequence(t *testing.T) {
+	tests := []struct {
+		name string
+		ctx  func(*dashboardView)
+	}{
+		{
+			name: "nil view context",
+			ctx: func(v *dashboardView) {
+				v.viewCancel()
+				v.viewCtx = nil
+			},
+		},
+		{
+			name: "cancelled view context",
+			ctx: func(v *dashboardView) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				v.viewCtx = ctx
+				v.viewCancel = cancel
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newDashboardView(&dataSource{}, "dashboard-synthetic-generation-context", "Generation context", nil, catalog.DefaultTimeframe)
+			tc.ctx(v)
+			seq := v.seq
+			v.beginGeneration()
+			t.Cleanup(func() {
+				if v.generationCancel != nil {
+					v.generationCancel()
+				}
+				if v.viewCancel != nil {
+					v.viewCancel()
+				}
+			})
+
+			if v.seq != seq+1 {
+				t.Fatalf("generation sequence = %d, want %d", v.seq, seq+1)
+			}
+			if v.viewCtx == nil || v.viewCtx.Err() != nil {
+				t.Fatalf("view context = %v, want active context", v.viewCtx)
+			}
+			if v.generationCtx == nil || v.generationCtx.Err() != nil {
+				t.Fatalf("generation context = %v, want active context", v.generationCtx)
+			}
+		})
+	}
+}
+
+func TestDashboardLoadVisibleTileRangesIncludeTheirBoundaries(t *testing.T) {
+	v := &dashboardView{
+		width:             20,
+		height:            6,
+		focus:             -1,
+		scrollY:           5,
+		tileSetGeneration: 1,
+		tiles:             make([]*tileRenderState, 2),
+		tileRanges: []dashboardLineRange{
+			{start: 0, end: 5},
+			{start: 16, end: 17},
+		},
+		tileRangeCache: dashboardViewportCache{
+			width:      20,
+			height:     6,
+			generation: 1,
+			valid:      true,
+		},
+	}
+
+	if got, want := v.visibleTileIndices(), []int{0, 1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("visible tiles at inclusive range boundaries = %v, want %v", got, want)
+	}
+}
+
+func TestDashboardLoadSchedulingStartsIndexZeroAndRespectsLimit(t *testing.T) {
+	v := newDashboardView(&dataSource{}, "dashboard-synthetic-schedule-boundary", "Schedule boundary", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 1)
+	v.buildTiles()
+	v.width, v.height, v.focus = 20, 6, -1
+	v.tileRanges = []dashboardLineRange{{start: 0, end: 5}}
+	v.tileRangeCache = dashboardViewportCache{
+		width:      20,
+		height:     6,
+		generation: v.tileSetGeneration,
+		valid:      true,
+	}
+	v.beginGeneration()
+	v.tileQueriesPrepared = true
+	t.Cleanup(func() {
+		if v.generationCancel != nil {
+			v.generationCancel()
+		}
+		if v.viewCancel != nil {
+			v.viewCancel()
+		}
+	})
+
+	if cmd := v.scheduleVisibleTiles(nil); cmd == nil {
+		t.Fatal("first visible tile returned no query command")
+	}
+	if v.inFlight != 1 || !v.tiles[0].loading {
+		t.Fatalf("first visible tile state = inFlight:%d loading:%v; want 1 and true", v.inFlight, v.tiles[0].loading)
+	}
+
+	v.inFlight = maxConcurrentDashboardQueries
+	v.tileQueue = []int{0}
+	v.tiles[0].queued = true
+	v.tiles[0].loading = false
+	if cmd := v.dispatchTiles(); cmd != nil {
+		t.Fatal("dispatch returned a command at the concurrency limit")
+	}
+	if v.inFlight != maxConcurrentDashboardQueries || len(v.tileQueue) != 1 {
+		t.Fatalf("dispatch at the concurrency limit changed inFlight=%d queue=%v", v.inFlight, v.tileQueue)
+	}
+}
+
+func TestDashboardLoadDirtyVariablesLeaveNonDataTilesLoaded(t *testing.T) {
+	doc := syntheticDashboardDoc(t, 2)
+	doc.Variables = []catalog.DashboardVariable{{Key: "Scope", Type: "text"}}
+	for _, id := range []string{"1", "2"} {
+		tile := doc.Tiles[id]
+		tile.Query = "fetch spans | filter scope == $Scope"
+		if id == "2" {
+			tile.Type = "markdown"
+		}
+		doc.Tiles[id] = tile
+	}
+
+	v := newDashboardView(&dataSource{}, "dashboard-synthetic-dirty-tile-types", "Dirty tile types", nil, catalog.DefaultTimeframe)
+	v.doc = doc
+	v.buildTiles()
+	v.knownVarKeys = map[string]bool{"Scope": true}
+	for _, st := range v.tiles {
+		st.hasLoaded = true
+		st.records = []map[string]any{{"value": "loaded"}}
+		st.loadedFingerprint = "loaded"
+	}
+
+	v.invalidateTilesForDirtyVariables(map[string]bool{"Scope": true})
+	if v.tiles[0].hasLoaded || v.tiles[0].records != nil {
+		t.Fatal("dirty variable did not invalidate the data tile")
+	}
+	if !v.tiles[1].hasLoaded || len(v.tiles[1].records) != 1 {
+		t.Fatal("dirty variable invalidated the non-data tile")
+	}
+}
+
 func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 	var queries []string
 	v := newDashboardView(&dataSource{
