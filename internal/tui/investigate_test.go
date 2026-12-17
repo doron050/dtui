@@ -89,7 +89,7 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 	if strings.Contains(list.prompt, "private-") {
 		t.Fatal("trace prompt included URL userinfo, parameters, or fragment")
 	}
-	press(a, key("enter"))
+	press(a, key("2"))
 	press(a, key("esc"))
 	if len(opened) != 0 {
 		t.Fatal("opened Claude without its explicit action")
@@ -109,23 +109,22 @@ func TestInvestigationTraceConfirm(t *testing.T) {
 		t.Fatal("prompt preview does not identify the action and disclosure")
 	}
 	press(a, key("o"))
-	overlayAs[*investigationTargetPicker](t, a)
-	if len(opened) != 0 {
-		t.Fatal("opening the target picker launched an agent")
+	if len(opened) != 0 || a.overlay != picker {
+		t.Fatal("the overlay did not swallow the old open key")
 	}
-	press(a, key("enter"))
-	review := overlayAs[*investigationPicker](t, a)
 	press(a, key("enter"))
 	if len(opened) != 1 || a.overlay != nil || a.status != "requested Claude Code" {
 		t.Fatal("explicit Claude action did not open exactly once and close the overlay")
 	}
 	u, err := url.Parse(opened[0])
-	if err != nil || u.Scheme != "claude-cli" || u.Host != "open" || u.Query().Get("q") != review.prompt {
+	if err != nil || u.Scheme != "claude-cli" || u.Host != "open" || u.Query().Get("q") != picker.target().taggedPrompt(picker.prompt) {
 		t.Fatal("Claude URL did not contain the exact previewed prompt")
 	}
 	press(a, key("I"))
 	press(a, key("O"))
-	press(a, key("enter"))
+	if len(opened) != 1 {
+		t.Fatal("uppercase O launched from the preview")
+	}
 	press(a, key("enter"))
 	if len(opened) != 2 || opened[1] != opened[0] || a.overlay != nil {
 		t.Fatal("uppercase O did not dispatch the same Claude URL from the preview")
@@ -151,9 +150,8 @@ func TestInvestigationClaudeLaunchDirectory(t *testing.T) {
 				return nil
 			}
 			assertInvestigation(t, a, "test-trace")
-			press(a, key("o"))
-			press(a, key("enter"))
-			prompt := overlayAs[*investigationPicker](t, a).prompt
+			p := overlayAs[*investigationPicker](t, a)
+			prompt := p.target().taggedPrompt(p.prompt)
 			press(a, key("enter"))
 			u, err := url.Parse(opened)
 			if err != nil || u.Scheme != "claude-cli" || u.Host != "open" {
@@ -203,8 +201,6 @@ func TestInvestigationClaudeRequestFailureKeepsCopyFallback(t *testing.T) {
 		return errors.New("launcher unavailable")
 	}
 	p.copyPrompt = func(s string) { copied = s }
-	press(a, key("o"))
-	press(a, key("enter"))
 	press(a, key("enter"))
 	if !strings.HasPrefix(requested, "claude-cli://open?") || a.overlay != p ||
 		!a.statusErr || a.status != "could not request Claude Code; press y to copy" {
@@ -249,7 +245,7 @@ func TestInvestigationShortTerminalReview(t *testing.T) {
 		return nil
 	}
 	a.Update(tea.WindowSizeMsg{Width: 80, Height: 6})
-	for _, k := range []string{"y", "o"} {
+	for _, k := range []string{"y", "o", "enter"} {
 		press(a, key(k))
 	}
 	if !strings.Contains(frame(), "Resize to review or share the prompt") || a.overlay != p {
@@ -274,7 +270,7 @@ func TestInvestigationNarrowTerminalBlocksSharing(t *testing.T) {
 		strings.Contains(frame, "copy prompt") || strings.Contains(frame, "Claude Code") {
 		t.Fatalf("unexpected narrow-terminal frame:\n%s", frame)
 	}
-	for _, k := range []string{"y", "o", "O"} {
+	for _, k := range []string{"y", "o", "O", "enter"} {
 		press(a, key(k))
 	}
 	if a.overlay != p {
@@ -653,7 +649,7 @@ func TestInvestigationQueryDraftAndResults(t *testing.T) {
 				t.Fatal("cancel shared the prompt")
 			}
 			for _, optIn := range []bool{false, true} {
-				for _, action := range []string{"y", "o"} {
+				for _, action := range []string{"y", "enter"} {
 					p := open()
 					if optIn {
 						press(a, key("d"))
@@ -664,20 +660,19 @@ func TestInvestigationQueryDraftAndResults(t *testing.T) {
 							t.Fatal("segment recovery instructions must accompany submitted results only")
 						}
 					}
+					want := p.prompt
 					press(a, key(action))
 					var sent []string
 					if action == "y" {
 						sent = copied
 					} else {
-						press(a, key("enter"))
-						p = overlayAs[*investigationPicker](t, a)
-						if got := strings.HasSuffix(p.prompt, investigationDQLHeader+tt.dql); got != optIn {
+						want = p.target().taggedPrompt(p.prompt)
+						if got := strings.HasSuffix(want, investigationDQLHeader+tt.dql); got != optIn {
 							t.Fatal("target review changed verbatim DQL preference")
 						}
-						press(a, key("enter"))
 						sent = opened
 					}
-					if len(sent) == 0 || sent[len(sent)-1] != p.prompt {
+					if len(sent) == 0 || sent[len(sent)-1] != want {
 						t.Fatalf("%s did not send the exact preview", action)
 					}
 				}

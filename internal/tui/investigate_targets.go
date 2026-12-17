@@ -15,8 +15,8 @@ import (
 )
 
 type investigationTarget struct {
-	id, label, route, promptKey, folderKey, note string
-	promptLimit, urlLimit                        int
+	id, label, route, promptKey, folderKey string
+	promptLimit, urlLimit                  int
 }
 
 const investigationClaudeDesktopID = "claude-desktop"
@@ -25,7 +25,8 @@ var investigationTargets = [...]investigationTarget{
 	{id: "claude-code", label: "Claude Code", route: "claude-cli://open", promptKey: "q", folderKey: "cwd", promptLimit: 5000},
 	{id: investigationClaudeDesktopID, label: "Claude Desktop", route: "claude://code/new", promptKey: "q", folderKey: "folder", promptLimit: 14000},
 	{id: "codex", label: "Codex Desktop", route: "codex://new", promptKey: "prompt", folderKey: "path"},
-	{id: "cursor", label: "Cursor", route: "cursor://anysphere.cursor-deeplink/prompt", promptKey: "text", note: "no folder parameter", urlLimit: 10000},
+	{id: "cursor", label: "Cursor", route: "cursor://anysphere.cursor-deeplink/prompt", promptKey: "text", urlLimit: 10000},
+	{id: investigationCopyID, label: "Copy"},
 }
 
 func (t investigationTarget) taggedPrompt(prompt string) string {
@@ -67,146 +68,120 @@ func (t investigationTarget) link(prompt, dir string) string {
 	return link
 }
 
-type investigationTargetPicker struct {
-	preview       *investigationPicker
-	links         [len(investigationTargets)]string
-	sel           int
-	folder        string
-	includeFolder bool
-}
-
-func newInvestigationTargetPicker(preview *investigationPicker) *investigationTargetPicker {
-	p := &investigationTargetPicker{preview: preview}
-	opts := preview.app.opts
-	if validInvestigationFolder(opts.LaunchDir) {
-		p.folder = opts.LaunchDir
-		p.includeFolder = true
+func newInvestigationPicker(a *app, prompt string) *investigationPicker {
+	p := &investigationPicker{app: a, prompt: prompt, copyPrompt: yank}
+	if validInvestigationFolder(a.opts.LaunchDir) {
+		p.folder = a.opts.LaunchDir
 	}
 	for i, t := range investigationTargets {
-		if t.id == opts.InvestigationTarget {
+		if t.id == a.opts.InvestigationTarget && t.id != investigationCopyID {
 			p.sel = i
 		}
 	}
-	p.refreshLinks()
 	return p
 }
 
-func (p *investigationTargetPicker) refreshLinks() {
-	dir := ""
-	if p.includeFolder {
-		dir = p.folder
-	}
-	for i, t := range investigationTargets {
-		p.links[i] = t.link(t.taggedPrompt(p.preview.prompt), dir)
-	}
+func (p *investigationPicker) target() investigationTarget {
+	return investigationTargets[p.sel]
 }
 
-func (p *investigationTargetPicker) Hints() []keyHint {
-	a := p.preview.app
-	if p.preview.layout(a.width, a.bodyHeight()).page < 1 {
-		return []keyHint{{"esc", "back"}}
-	}
-	hints := []keyHint{{"y", "copy prompt"}, {"esc", "back"}}
-	if p.folder != "" {
-		hints = append([]keyHint{{"f", "toggle folder"}}, hints...)
-	}
-	if p.fits(a.width, a.bodyHeight()) {
-		hints = append([]keyHint{{"enter/1-4", "review"}, {"j/k", "select"}}, hints...)
-	}
-	return hints
-}
-
-func (p *investigationTargetPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
-	a := p.preview.app
-	key := msg.String()
+func (p *investigationPicker) selectTarget(key string) bool {
+	n := len(investigationTargets)
 	switch key {
-	case "esc", "o", "O":
-		a.overlay = p.preview
-		return nil
-	case "y":
-		return p.preview.HandleKey(msg)
-	case "f":
-		if p.folder != "" && p.preview.layout(a.width, a.bodyHeight()).page > 0 {
-			p.includeFolder = !p.includeFolder
-			p.refreshLinks()
+	case "left", "shift+tab":
+		p.sel = (p.sel + n - 1) % n
+	case "right", "tab":
+		p.sel = (p.sel + 1) % n
+	default:
+		idx, ok := digitIndex(key, n)
+		if !ok {
+			return false
 		}
-		return nil
+		p.sel = idx
 	}
-	if !p.fits(a.width, a.bodyHeight()) {
-		return nil
+	return true
+}
+
+func (p *investigationPicker) targetFolder(t investigationTarget) string {
+	if p.promptOnly || t.folderKey == "" {
+		return ""
 	}
-	moveSel(key, &p.sel, len(investigationTargets))
-	sel := p.sel
-	if idx, ok := digitIndex(key, len(investigationTargets)); ok {
-		sel = idx
-	} else if key != "enter" {
-		return nil
+	return p.folder
+}
+
+func (p *investigationPicker) targetLink(t investigationTarget) string {
+	return t.link(t.taggedPrompt(p.prompt), p.targetFolder(t))
+}
+
+func (p *investigationPicker) copy() tea.Cmd {
+	p.app.overlay = nil
+	p.copyPrompt(p.prompt)
+	return status("copied investigation prompt")
+}
+
+func (p *investigationPicker) confirmTarget() tea.Cmd {
+	t := p.target()
+	if t.id == investigationCopyID {
+		return p.copy()
 	}
-	target := investigationTargets[sel]
-	link := p.links[sel]
+	link := p.targetLink(t)
 	if link == "" {
-		return statusErr("prompt too long for " + target.label + "; press y to copy")
+		return statusErr("prompt too long for " + t.label + "; press y to copy")
 	}
-	review := *p.preview
-	review.prompt = target.taggedPrompt(review.prompt)
-	review.metadata = target.taggedPrompt(review.metadata)
-	review.scroll = scroller{}
-	review.target = &investigationTargetReview{label: target.label, link: link, picker: p}
-	a.overlay = &review
-	return nil
-}
-
-type investigationTargetReview struct {
-	label, link string
-	picker      *investigationTargetPicker
-}
-
-func (r *investigationTargetReview) open() tea.Cmd {
-	preview := r.picker.preview
-	a := preview.app
-	if err := a.launchURL(r.link); err != nil {
-		a.overlay = preview
-		return statusErr("could not request " + r.label + "; press y to copy")
+	if err := p.app.launchURL(link); err != nil {
+		return statusErr("could not request " + t.label + "; press y to copy")
 	}
-	a.overlay = nil
-	return status("requested " + r.label)
+	p.app.overlay = nil
+	return status("requested " + t.label)
 }
 
-func (p *investigationTargetPicker) fits(width, height int) bool {
-	return p.preview.layout(width, height).page > 0 && strings.Count(p.content(width), "\n") < height
-}
-
-func (p *investigationTargetPicker) content(width int) string {
+func (p *investigationPicker) targetBar(width int) string {
 	var b strings.Builder
-	b.WriteString(theme.OverlayTitle.Render("Open investigation in…"))
+	t := p.target()
+	folder := "Folder: not shared"
+	switch {
+	case t.id == "cursor":
+		folder = "Folder: not supported"
+	case p.targetFolder(t) != "":
+		folder = "Folder (f to omit): " + p.folder
+	case t.folderKey != "" && p.folder != "":
+		folder = "Folder: not shared (f to include)"
+	}
+	b.WriteString(theme.Dim.Render(ansi.Hardwrap(folder, width, true)))
+	b.WriteByte('\n')
+	used := 0
+	disabled := false
 	for i, t := range investigationTargets {
-		line := fmt.Sprintf("%d · %s", i+1, t.label)
-		if t.note != "" {
-			line += " (" + t.note + ")"
-		}
-		if p.links[i] == "" {
-			line += " — too long; y to copy"
+		label := fmt.Sprintf("%d %s", i+1, t.label)
+		available := t.id == investigationCopyID || p.targetLink(t) != ""
+		if !available {
+			label += " ×"
+			disabled = true
 		}
 		if i == p.sel {
-			line = theme.Selected.Render(ansi.Wrap("› "+line, width, ""))
-		} else {
-			line = ansi.Wrap("  "+line, width, "")
+			label = "[" + label + "]"
 		}
-		b.WriteByte('\n')
-		b.WriteString(line)
+		w := ansi.StringWidth(label)
+		if used > 0 {
+			if used+2+w > width {
+				b.WriteByte('\n')
+				used = 0
+			} else {
+				b.WriteString("  ")
+				used += 2
+			}
+		}
+		switch {
+		case !available:
+			label = theme.Dim.Render(label)
+		case i == p.sel:
+			label = theme.Selected.Render(label)
+		}
+		b.WriteString(label)
+		used += w
 	}
-	folder := "Launch folder: not shared"
-	if p.includeFolder {
-		folder = "Launch folder (Claude Code, Claude Desktop, Codex Desktop): " + p.folder
+	if disabled {
+		b.WriteString("\n" + theme.Dim.Render(ansi.Wrap("× Prompt too long; use Copy", width, "")))
 	}
-	b.WriteByte('\n')
-	b.WriteString(ansi.Hardwrap(folder, width, true))
 	return b.String()
-}
-
-func (p *investigationTargetPicker) View(width, height int) string {
-	if !p.fits(width, height) {
-		return ansi.Truncate("Resize to choose an agent", width, "…")
-	}
-	return p.content(width)
 }

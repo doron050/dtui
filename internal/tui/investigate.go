@@ -207,7 +207,7 @@ func (a *app) openInvestigation() tea.Cmd {
 	if prompt == "" {
 		return statusErr("select a row or enter DQL to investigate")
 	}
-	picker := &investigationPicker{app: a, prompt: prompt, copyPrompt: yank}
+	picker := newInvestigationPicker(a, prompt)
 	if i.verbatimDQL != "" {
 		picker.metadata = prompt
 		i.query = i.verbatimDQL
@@ -228,21 +228,29 @@ type investigationPicker struct {
 	withDQL    string
 	copyPrompt func(string)
 	scroll     scroller
-	target     *investigationTargetReview
+	sel        int
+	folder     string
+	promptOnly bool
 }
 
 func (p *investigationPicker) Hints() []keyHint {
-	fits := p.layout(p.app.width, p.app.bodyHeight()).page > 0
-	if p.target != nil {
-		if !fits {
-			return []keyHint{{"esc", "back"}}
-		}
-		return []keyHint{{"enter", "open"}, {"j/k", "scroll"}, {"esc", "back"}}
-	}
-	if !fits {
+	layout := p.layout(p.app.width, p.app.bodyHeight())
+	if layout.page < 1 {
 		return []keyHint{{"esc", "cancel"}}
 	}
-	hints := []keyHint{{"y", "copy prompt"}, {"o/O", "choose agent"}}
+	var hints []keyHint
+	if layout.targets != "" {
+		if p.target().id == investigationCopyID {
+			hints = append(hints, keyHint{"enter", "copy"})
+		} else if p.targetLink(p.target()) != "" {
+			hints = append(hints, keyHint{"enter", "open " + p.target().label})
+		}
+		hints = append(hints, keyHint{"←/→ 1–5", "select"})
+	}
+	hints = append(hints, keyHint{"y", "copy prompt"})
+	if p.folder != "" && p.target().folderKey != "" {
+		hints = append(hints, keyHint{"f", "toggle folder"})
+	}
 	if p.withDQL != "" {
 		hints = append(hints, keyHint{"d", "toggle verbatim DQL"})
 	}
@@ -252,22 +260,11 @@ func (p *investigationPicker) Hints() []keyHint {
 func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
 	if key == "esc" {
-		if p.target != nil {
-			p.app.overlay = p.target.picker
-		} else {
-			p.app.overlay = nil
-		}
+		p.app.overlay = nil
 		return nil
 	}
 	layout := p.layout(p.app.width, p.app.bodyHeight())
 	if layout.page < 1 {
-		return nil
-	}
-	if p.target != nil {
-		if key == "enter" {
-			return p.target.open()
-		}
-		p.scroll.handleKey(key, len(p.lines(layout.columns)), layout.page)
 		return nil
 	}
 	switch key {
@@ -281,13 +278,19 @@ func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 			p.scroll = scroller{}
 		}
 	case "y":
-		p.app.overlay = nil
-		p.copyPrompt(p.prompt)
-		return status("copied investigation prompt")
-	case "o", "O":
-		p.app.overlay = newInvestigationTargetPicker(p)
+		return p.copy()
+	case "f":
+		if p.folder != "" && p.target().folderKey != "" {
+			p.promptOnly = !p.promptOnly
+		}
+	case "enter":
+		if layout.targets != "" {
+			return p.confirmTarget()
+		}
 	default:
-		p.scroll.handleKey(key, len(p.lines(layout.columns)), layout.page)
+		if layout.targets == "" || !p.selectTarget(key) {
+			p.scroll.handleKey(key, len(p.lines(layout)), layout.page)
+		}
 	}
 	return nil
 }
@@ -295,39 +298,47 @@ func (p *investigationPicker) HandleKey(msg tea.KeyMsg) tea.Cmd {
 type investigationLayout struct {
 	columns, page int
 	notice        string
+	targets       string
 	boxed         bool
 }
 
 func (p *investigationPicker) layout(width, height int) investigationLayout {
 	notice := "Review before sharing tenant context with an AI agent. In a remote terminal, copy for a local agent."
 	if p.withDQL != "" {
-		mode := "Metadata only (default)."
-		toggle := " d includes verbatim DQL."
+		mode := "Metadata only (default). d includes verbatim DQL."
 		if p.prompt != p.metadata {
-			mode = "Verbatim DQL included."
-			toggle = " d returns to metadata only."
-		}
-		if p.target == nil {
-			mode += toggle
+			mode = "Verbatim DQL included. d returns to metadata only."
 		}
 		notice = mode + " DQL is not redacted. Remove secrets and pasted telemetry before sharing."
 	}
-	fit := func(columns, rows int, boxed bool) investigationLayout {
+	fit := func(columns, rows int, boxed, showTargets bool) investigationLayout {
 		columns = min(92, columns)
 		if columns < 24 {
 			return investigationLayout{}
 		}
 		wrapped := ansi.Wrap(notice, columns, "")
-		return investigationLayout{columns: columns, page: rows - strings.Count(wrapped, "\n") - 3, notice: wrapped, boxed: boxed}
+		l := investigationLayout{columns: columns, page: rows - strings.Count(wrapped, "\n") - 3, notice: wrapped, boxed: boxed}
+		if showTargets {
+			l.targets = p.targetBar(columns)
+			l.page -= strings.Count(l.targets, "\n") + 1
+		}
+		return l
 	}
-	if layout := fit(width-theme.OverlayBox.GetHorizontalFrameSize(), height-theme.OverlayBox.GetVerticalFrameSize(), true); layout.page > 0 {
+	if layout := fit(width-theme.OverlayBox.GetHorizontalFrameSize(), height-theme.OverlayBox.GetVerticalFrameSize(), true, true); layout.page > 0 {
 		return layout
 	}
-	return fit(width, height, false)
+	if layout := fit(width, height, false, true); layout.page > 0 {
+		return layout
+	}
+	return fit(width, height, false, false)
 }
 
-func (p *investigationPicker) lines(columns int) []string {
-	return strings.Split(ansi.Hardwrap(strings.ReplaceAll(p.prompt, "\t", " "), columns, true), "\n")
+func (p *investigationPicker) lines(layout investigationLayout) []string {
+	prompt := p.prompt
+	if layout.targets != "" {
+		prompt = p.target().taggedPrompt(prompt)
+	}
+	return strings.Split(ansi.Hardwrap(strings.ReplaceAll(prompt, "\t", " "), layout.columns, true), "\n")
 }
 
 func (p *investigationPicker) View(width, height int) string {
@@ -335,17 +346,20 @@ func (p *investigationPicker) View(width, height int) string {
 	if layout.page < 1 {
 		return ansi.Truncate("Resize to review or share the prompt", width, "…")
 	}
-	lines, page := p.lines(layout.columns), layout.page
+	lines, page := p.lines(layout), layout.page
 	p.scroll.cursor = min(p.scroll.cursor, len(lines)-1)
 	p.scroll.clamp(page)
 	start := p.scroll.offset
 	end := min(len(lines), start+page)
 	title := "Investigate in…"
-	if p.target != nil {
-		title = "Open in " + p.target.label
+	if layout.targets == "" {
+		title = "Investigate · copy only"
 	}
 	position := theme.Dim.Render(ansi.Truncate(fmt.Sprintf("Prompt lines %d–%d of %d", start+1, end, len(lines)), layout.columns, "…"))
 	content := theme.OverlayTitle.Render(title) + "\n" + theme.Dim.Render(layout.notice) + "\n" + position + "\n" + strings.Join(lines[start:end], "\n")
+	if layout.targets != "" {
+		content += "\n" + layout.targets
+	}
 	if layout.boxed {
 		return centerOverlay(width, height, content)
 	}
