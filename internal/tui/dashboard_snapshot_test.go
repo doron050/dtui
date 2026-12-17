@@ -73,7 +73,20 @@ func TestDashboardGallerySnapshots(t *testing.T) {
 	pressGallery(a, tea.KeyMsg{Type: tea.KeyCtrlQ})
 	assertDashboardGallerySnapshots(t, "dashboard-gallery-dql", a)
 
-	gallery := dashboardGalleryView(t)
+	gallery := v
+	gallery.Update(bodySizeMsg{width: 160, height: 46})
+	for i := range gallery.tiles {
+		gallery.focus = i
+		gallery.zoomed = true
+		driveCmd(gallery, gallery.scheduleVisibleTiles(nil))
+		gallery.zoomed = false
+	}
+	gallery.focus = 0
+	gallery.scrollY = 0
+	gallery.zoomScroll = 0
+	if gallery.Busy() {
+		t.Fatal("gallery dashboard still has pending tiles")
+	}
 	for i, entry := range gallery.doc.OrderedTiles() {
 		if dashboardGallerySlugs[i] == "loading" {
 			gallery.tiles[i].loading = true

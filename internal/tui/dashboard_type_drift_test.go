@@ -58,6 +58,12 @@ func TestDashboardGalleryTypeDriftRendersWithoutPanicking(t *testing.T) {
 		{width: 52, height: 18},
 	}
 
+	type driftedDashboard struct {
+		label string
+		raw   []byte
+		doc   *catalog.DashboardDoc
+	}
+	uniqueDocs := make([]driftedDashboard, 0, len(replacements))
 	for _, replacement := range replacements {
 		drifted := dashboardGalleryWithTypeDrift(t, raw, replacement.value)
 		doc, err := catalog.ParseDashboardDoc(drifted)
@@ -67,38 +73,59 @@ func TestDashboardGalleryTypeDriftRendersWithoutPanicking(t *testing.T) {
 		if len(doc.Tiles) != expectedTiles {
 			t.Fatalf("%s drift: tile count = %d, want %d", replacement.label, len(doc.Tiles), expectedTiles)
 		}
-		for _, profile := range profiles {
-			for _, size := range sizes {
-				t.Run(fmt.Sprintf("%s/%s/%dx%d", replacement.label, profile.name, size.width, size.height), func(t *testing.T) {
-					ds := &dataSource{
-						sources: map[string]Source{
-							"dashboard-doc": func(_ context.Context, _ catalog.Scope, id string) ([]map[string]any, error) {
-								return []map[string]any{{"id": id, "name": "Synthetic drift", "content": string(drifted)}}, nil
-							},
-						},
-						runFn: func(string) ([]map[string]any, error) {
-							return profile.rows, nil
-						},
-					}
-					v := newDashboardView(ds, "dashboard-synthetic-drift", "Synthetic drift", nil, catalog.DefaultTimeframe)
-					v.Update(bodySizeMsg{width: size.width, height: size.height})
-					driveCmd(v, v.Init())
-					if v.doc == nil {
-						t.Fatalf("dashboard document did not load: %v", v.docErr)
-					}
-					if len(v.tiles) != expectedTiles {
-						t.Fatalf("render tile count = %d, want %d", len(v.tiles), expectedTiles)
-					}
-					for tileIndex := range v.tiles {
-						v.focus = tileIndex
-						v.zoomed = true
-						driveCmd(v, v.scheduleVisibleTiles(nil))
-						_ = v.View(size.width, size.height)
-					}
-					v.zoomed = false
-					_ = v.View(size.width, size.height)
-				})
+		seen := false
+		for _, previous := range uniqueDocs {
+			if reflect.DeepEqual(doc, previous.doc) {
+				seen = true
+				break
 			}
+		}
+		if !seen {
+			uniqueDocs = append(uniqueDocs, driftedDashboard{
+				label: replacement.label,
+				raw:   drifted,
+				doc:   doc,
+			})
+		}
+	}
+
+	for _, drifted := range uniqueDocs {
+		for _, profile := range profiles {
+			t.Run(fmt.Sprintf("%s/%s", drifted.label, profile.name), func(t *testing.T) {
+				ds := &dataSource{
+					sources: map[string]Source{
+						"dashboard-doc": func(_ context.Context, _ catalog.Scope, id string) ([]map[string]any, error) {
+							return []map[string]any{{"id": id, "name": "Synthetic drift", "content": string(drifted.raw)}}, nil
+						},
+					},
+					runFn: func(string) ([]map[string]any, error) {
+						return profile.rows, nil
+					},
+				}
+				v := newDashboardView(ds, "dashboard-synthetic-drift", "Synthetic drift", nil, catalog.DefaultTimeframe)
+				v.Update(bodySizeMsg{width: sizes[0].width, height: sizes[0].height})
+				driveCmd(v, v.Init())
+				if v.doc == nil {
+					t.Fatalf("dashboard document did not load: %v", v.docErr)
+				}
+				if len(v.tiles) != expectedTiles {
+					t.Fatalf("render tile count = %d, want %d", len(v.tiles), expectedTiles)
+				}
+				for _, size := range sizes {
+					t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+						v.Update(bodySizeMsg{width: size.width, height: size.height})
+						for tileIndex := range v.tiles {
+							v.focus = tileIndex
+							v.zoomed = true
+							v.zoomScroll = 0
+							driveCmd(v, v.scheduleVisibleTiles(nil))
+							_ = v.View(size.width, size.height)
+						}
+						v.zoomed = false
+						_ = v.View(size.width, size.height)
+					})
+				}
+			})
 		}
 	}
 }
