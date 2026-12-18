@@ -378,6 +378,7 @@ func (v *dashboardView) Update(msg tea.Msg) tea.Cmd {
 }
 
 func (v *dashboardView) finishUpdate(cmd tea.Cmd) tea.Cmd {
+	v.primeMarkdownJobsForCurrentScreen()
 	markdownJobs := v.drainMarkdownJobs()
 	if cmd == nil {
 		return markdownJobs

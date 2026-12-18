@@ -529,6 +529,26 @@ func (v *dashboardView) visibleTileIndices() []int {
 	return visible
 }
 
+func (v *dashboardView) gridOnScreenTileIndices() []int {
+	if v.zoomed || v.width <= 0 || v.height <= 0 || v.docLoading || v.docErr != nil ||
+		v.varMode != varPickerOff || len(v.tiles) == 0 {
+		return nil
+	}
+	width, height := max(20, v.width), max(4, v.height)
+	v.ensureTileRangeCache(width, height)
+	bodyH := max(2, height-v.tileRangeCache.headerLines)
+	v.adjustCachedGridScroll(bodyH)
+	start := v.scrollY
+	end := start + bodyH - 1
+	var visible []int
+	for idx, r := range v.tileRanges {
+		if r.start <= end && r.end >= start {
+			visible = append(visible, idx)
+		}
+	}
+	return visible
+}
+
 func (v *dashboardView) scheduleVisibleTiles(eligible map[int]bool) tea.Cmd {
 	return v.scheduleVisibleTilesWithQueuePolicy(eligible, false)
 }

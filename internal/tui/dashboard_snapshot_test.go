@@ -78,7 +78,7 @@ func TestDashboardGallerySnapshots(t *testing.T) {
 	assertDashboardGallerySnapshots(t, "dashboard-gallery-dql", a)
 
 	gallery := v
-	gallery.Update(bodySizeMsg{width: 160, height: 46})
+	driveCmd(gallery, gallery.Update(bodySizeMsg{width: 160, height: 46}))
 	for i := range gallery.tiles {
 		gallery.focus = i
 		gallery.zoomed = true
@@ -109,11 +109,22 @@ func TestDashboardGallerySnapshots(t *testing.T) {
 			layout.W = 24
 		}
 		cardW := max(1, layout.W*160/24)
-		_ = gallery.renderTileCard(i, cardW, false)
-		driveCmd(gallery, gallery.Update(spinnerTickMsg{}))
+		card := dashboardTileCardForSnapshot(gallery, i, cardW)
 		assertSnapshot(t, "dashboard-tile-"+dashboardGallerySlugs[i]+"-grid-160x50",
-			ansi.Strip(gallery.renderTileCard(i, cardW, false)))
+			card)
 	}
+}
+
+func dashboardTileCardForSnapshot(v *dashboardView, index, width int) string {
+	viewWidth, viewHeight := v.width, v.height
+	v.width, v.height = 0, 0
+	card := v.renderTileCard(index, width, false)
+	if strings.Contains(ansi.Strip(card), "rendering markdown…") {
+		driveCmd(v, v.drainMarkdownJobs())
+		card = v.renderTileCard(index, width, false)
+	}
+	v.width, v.height = viewWidth, viewHeight
+	return ansi.Strip(card)
 }
 
 func TestDashboardGalleryModelFlowAndReadOnlyBrowserHandoff(t *testing.T) {

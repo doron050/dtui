@@ -614,6 +614,334 @@ func TestDashboardMarkdownResultDoesNotResumeInactiveGeneration(t *testing.T) {
 	}
 }
 
+func TestDashboardMarkdownFinishUpdateUsesViewCacheKeys(t *testing.T) {
+	for _, zoomed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("zoomed=%t", zoomed), func(t *testing.T) {
+			v := newMarkdownDashboardViewForTest(t, 1)
+			v.zoomed = zoomed
+			v.View(80, 24)
+
+			cacheIndex := 0
+			if zoomed {
+				cacheIndex = 1
+			}
+			st := v.tiles[0]
+			want := st.mdRequested[cacheIndex]
+			st.mdPending[cacheIndex] = nil
+			v.invalidateTileRangeCache()
+
+			if cmd := v.finishUpdate(nil); cmd == nil {
+				t.Fatal("finishUpdate did not dispatch the primed markdown job")
+			}
+			if len(st.mdInFlight) != 1 {
+				t.Fatalf("in-flight jobs = %d, want one: %+v", len(st.mdInFlight), st.mdInFlight)
+			}
+			for got := range st.mdInFlight {
+				if got != want {
+					t.Fatalf("Update primed key %+v, View requested %+v", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDashboardMarkdownPrimeSkipsWithoutRenderableViewport(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		width  int
+		height int
+		setup  func(*dashboardView)
+	}{
+		{name: "zero width", height: 24},
+		{name: "zero height", width: 80},
+		{name: "document loading", width: 80, height: 24, setup: func(v *dashboardView) {
+			v.docLoading = true
+		}},
+		{name: "document error", width: 80, height: 24, setup: func(v *dashboardView) {
+			v.docErr = fmt.Errorf("synthetic document error")
+		}},
+		{name: "variable picker", width: 80, height: 24, setup: func(v *dashboardView) {
+			v.varMode = varPickerSelectVar
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newMarkdownDashboardViewForTest(t, 1)
+			v.width, v.height = tc.width, tc.height
+			if tc.setup != nil {
+				tc.setup(v)
+			}
+			st := v.tiles[0]
+			if cmd := v.finishUpdate(nil); cmd != nil {
+				t.Fatal("non-renderable viewport returned a Markdown command")
+			}
+			if st.mdPending[0] != nil || st.mdPending[1] != nil || len(st.mdInFlight) != 0 {
+				t.Fatalf("non-renderable viewport queued Markdown work: pending=%v in-flight=%v",
+					st.mdPending, st.mdInFlight)
+			}
+			if st.mdRequested != ([2]markdownRenderCacheKey{}) {
+				t.Fatalf("non-renderable viewport requested Markdown keys: %+v", st.mdRequested)
+			}
+		})
+	}
+
+	t.Run("no tiles", func(t *testing.T) {
+		v := newMarkdownDashboardViewForTest(t, 0)
+		v.width, v.height = 80, 24
+		if cmd := v.finishUpdate(nil); cmd != nil {
+			t.Fatal("empty dashboard returned a Markdown command")
+		}
+		if v.tileRangeCache.valid {
+			t.Fatal("empty dashboard primed a tile-range cache")
+		}
+	})
+}
+
+func TestDashboardMarkdownZoomPrimingMatchesViewScroll(t *testing.T) {
+	v := newMarkdownDashboardViewForTest(t, 1)
+	v.tiles[0].entry.Tile.Content = strings.Repeat("A paragraph with enough words to wrap across the zoomed tile width.\n\n", 40)
+	v.zoomed = true
+	_ = v.View(80, 24)
+	driveCmd(v, v.finishUpdate(nil))
+	if !v.tiles[0].mdCaches[1].valid {
+		t.Fatal("initial zoom render did not populate its cache")
+	}
+
+	v.zoomScroll = 10000
+	_ = v.View(80, 24)
+	want := v.zoomScroll
+	if want == 0 {
+		t.Fatal("test content did not require zoom scrolling")
+	}
+	v.zoomScroll = 10000
+	v.finishUpdate(nil)
+	if v.zoomScroll != want {
+		t.Fatalf("Update priming scroll = %d, View scroll = %d", v.zoomScroll, want)
+	}
+}
+
+func TestDashboardMarkdownZoomTransitionQueuesRenderThroughApp(t *testing.T) {
+	initialSpinner := theme.Spin()
+	t.Cleanup(func() {
+		for theme.Spin() != initialSpinner {
+			theme.Tick()
+		}
+	})
+
+	v := newMarkdownDashboardViewForTest(t, 1)
+	a := &app{ds: v.ds, stack: []viewModel{v}, width: 80, height: 24}
+	grid := ansi.Strip(v.View(80, 24))
+	if !strings.Contains(grid, "rendering markdown…") {
+		t.Fatalf("initial grid did not register a Markdown render:\n%s", grid)
+	}
+
+	_, cmd := a.Update(spinnerTickMsg{})
+	driveGalleryAppCmd(a, cmd)
+	if !v.tiles[0].mdCaches[0].valid || v.Busy() {
+		t.Fatalf("grid render did not finish before zoom: cache=%+v busy=%t",
+			v.tiles[0].mdCaches[0], v.Busy())
+	}
+
+	_, cmd = a.Update(key("enter"))
+	driveGalleryAppCmd(a, cmd)
+	zoom := ansi.Strip(v.View(80, 24))
+	if !v.zoomed || !v.tiles[0].mdCaches[1].valid {
+		t.Fatalf("zoom update did not complete its Markdown render: zoomed=%t cache=%+v",
+			v.zoomed, v.tiles[0].mdCaches[1])
+	}
+	if strings.Contains(zoom, "rendering markdown…") ||
+		!strings.Contains(zoom, "synthetic-markdown-output-1") {
+		t.Fatalf("zoom view lacks completed Glamour output:\n%s", zoom)
+	}
+}
+
+func TestDashboardMarkdownRenderConcurrencyAcrossResizes(t *testing.T) {
+	v := newMarkdownDashboardViewForTest(t, 100)
+	var commands []tea.Cmd
+	const resizeCount = 20
+	finalWidth := 60 + resizeCount - 1
+	for resize := range resizeCount {
+		cmd := v.Update(bodySizeMsg{width: 60 + resize, height: 30})
+		if cmd != nil {
+			commands = append(commands, cmd)
+		}
+		if got := markdownInFlightCount(v); got > maxConcurrentMarkdownRenders {
+			t.Fatalf("resize %d started %d in-flight Markdown jobs, limit is %d",
+				resize, got, maxConcurrentMarkdownRenders)
+		}
+		for tileIndex, st := range v.tiles {
+			for cacheIndex, pending := range st.mdPending {
+				if pending == nil {
+					continue
+				}
+				if pending.key != st.mdRequested[cacheIndex] {
+					t.Errorf("tile %d cache %d has stale pending key: %+v, requested %+v",
+						tileIndex, cacheIndex, pending.key, st.mdRequested[cacheIndex])
+				}
+				if _, running := st.mdInFlight[pending.key]; running {
+					t.Errorf("tile %d cache %d has the same key pending and in flight", tileIndex, cacheIndex)
+				}
+			}
+		}
+	}
+	if got := markdownInFlightCount(v); got != maxConcurrentMarkdownRenders {
+		t.Fatalf("after resizes, in-flight jobs = %d, want the limit %d",
+			got, maxConcurrentMarkdownRenders)
+	}
+	if len(commands) == 0 {
+		t.Fatal("resizes did not return Markdown render commands")
+	}
+
+	driveMarkdownRenderCommandsForTest(t, v, commands...)
+	if v.Busy() {
+		t.Fatal("dashboard remained busy after draining all Markdown work")
+	}
+	finalMarkdownWidth := max(8, finalWidth-4)
+	for tileIndex, st := range v.tiles {
+		cache := st.mdCaches[0]
+		if !cache.valid || cache.key.width != finalMarkdownWidth || cache.key.zoomed {
+			t.Errorf("tile %d cached stale or missing grid output: %+v", tileIndex, cache)
+		}
+		if marker := fmt.Sprintf("synthetic-markdown-output-%d", tileIndex+1); !strings.Contains(cache.rendered, marker) {
+			t.Errorf("tile %d cache lacks its rendered marker %q", tileIndex, marker)
+		}
+		if len(st.mdInFlight) != 0 || st.mdPending[0] != nil || st.mdPending[1] != nil {
+			t.Errorf("tile %d retained Markdown jobs: in-flight=%v pending=%v",
+				tileIndex, st.mdInFlight, st.mdPending)
+		}
+	}
+	screen := ansi.Strip(v.View(finalWidth, 30))
+	if strings.Contains(screen, "rendering markdown…") {
+		t.Fatalf("final-width grid still shows a Markdown placeholder:\n%s", screen)
+	}
+	for _, tileIndex := range gridOnScreenTileIndicesForTest(v) {
+		if cache := v.tiles[tileIndex].mdCaches[0]; !cache.valid || cache.key.width != finalMarkdownWidth {
+			t.Errorf("on-screen tile %d does not have final-width output: %+v", tileIndex, cache)
+		}
+	}
+}
+
+func TestDashboardMarkdownRenderDispatchPrioritizesVisibleAndZoomFocus(t *testing.T) {
+	v := newMarkdownDashboardViewForTest(t, 20)
+	v.View(80, 24)
+	v.focus = 10
+	v.scrollY = v.tileRanges[10].start
+	onScreen := gridOnScreenTileIndicesForTest(v)
+	if len(onScreen) == 0 || len(onScreen) == len(v.tiles) {
+		t.Fatalf("test viewport has %d on-screen tiles out of %d", len(onScreen), len(v.tiles))
+	}
+	wantOrder := append([]int(nil), onScreen...)
+	visible := make(map[int]bool, len(onScreen))
+	for _, index := range onScreen {
+		visible[index] = true
+	}
+	for index := range v.tiles {
+		if !visible[index] {
+			wantOrder = append(wantOrder, index)
+		}
+	}
+	gotOrder := driveMarkdownRenderCommandsForTest(t, v, v.drainMarkdownJobs())
+	if len(gotOrder) != len(wantOrder) {
+		t.Fatalf("dispatch completed %d tiles %v, want %d in order %v",
+			len(gotOrder), gotOrder, len(wantOrder), wantOrder)
+	}
+	for i := range wantOrder {
+		if gotOrder[i] != wantOrder[i] {
+			t.Fatalf("dispatch order = %v, want visible-first order %v", gotOrder, wantOrder)
+		}
+	}
+
+	v.zoomed = true
+	for _, focus := range []int{0, len(v.tiles), -1} {
+		v.focus = focus
+		wantZoomOrder := make([]int, 0, len(v.tiles))
+		if focus >= 0 && focus < len(v.tiles) {
+			wantZoomOrder = append(wantZoomOrder, focus)
+		}
+		for index := range v.tiles {
+			if index != focus {
+				wantZoomOrder = append(wantZoomOrder, index)
+			}
+		}
+		gotZoomOrder := v.markdownDispatchOrder()
+		if len(gotZoomOrder) != len(wantZoomOrder) {
+			t.Fatalf("zoom dispatch order for focus %d = %v, want %v",
+				focus, gotZoomOrder, wantZoomOrder)
+		}
+		for i := range wantZoomOrder {
+			if gotZoomOrder[i] != wantZoomOrder[i] {
+				t.Fatalf("zoom dispatch order for focus %d = %v, want %v",
+					focus, gotZoomOrder, wantZoomOrder)
+			}
+		}
+	}
+	v.focus = len(v.tiles) - 1
+	focus := v.focus
+	renderMarkdownTile(v.tiles[focus], 76, 200, true)
+	renderMarkdownTile(v.tiles[0], 76, 200, true)
+	renderMarkdownTile(v.tiles[1], 90, 6, false)
+	results := markdownRenderMessagesForTest(t, v.drainMarkdownJobs())
+	if len(results) != 1 || results[0].tileIndex != focus || !results[0].key.zoomed {
+		t.Fatalf("zoom dispatch = %+v, want only focused tile %d", results, focus)
+	}
+	if v.tiles[0].mdPending[1] != nil || v.tiles[1].mdPending[0] != nil {
+		t.Fatal("drain retained a non-focused zoom job or wrong-mode grid job")
+	}
+}
+
+func TestDashboardGridOnScreenTileIndicesRespectViewportEdges(t *testing.T) {
+	t.Run("missing dimensions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			width  int
+			height int
+		}{
+			{name: "zero width", height: 24},
+			{name: "zero height", width: 80},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				v := newMarkdownDashboardViewForTest(t, 2)
+				v.width, v.height = tc.width, tc.height
+				if got := v.gridOnScreenTileIndices(); len(got) != 0 {
+					t.Fatalf("on-screen tiles = %v without a complete viewport, want none", got)
+				}
+			})
+		}
+
+		v := newMarkdownDashboardViewForTest(t, 0)
+		v.width, v.height = 80, 24
+		if got := v.gridOnScreenTileIndices(); len(got) != 0 || v.tileRangeCache.valid {
+			t.Fatalf("empty grid returned tiles %v with cache %+v", got, v.tileRangeCache)
+		}
+	})
+
+	t.Run("inclusive viewport boundaries", func(t *testing.T) {
+		v := newMarkdownDashboardViewForTest(t, 5)
+		v.width, v.height = 80, 12
+		v.focus = -1
+		v.scrollY = 5
+		v.tileRanges = []dashboardLineRange{
+			{start: 1, end: 4},
+			{start: 5, end: 5},
+			{start: 7, end: 10},
+			{start: 12, end: 12},
+			{start: 13, end: 15},
+		}
+		v.tileRangeCache = dashboardViewportCache{
+			width: 80, height: 12, generation: v.tileSetGeneration, headerLines: 4, valid: true,
+		}
+		got := v.gridOnScreenTileIndices()
+		want := []int{1, 2, 3}
+		if len(got) != len(want) {
+			t.Fatalf("on-screen tiles = %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("on-screen tiles = %v, want %v", got, want)
+			}
+		}
+	})
+}
+
 func TestDashboardMarkdownDoesNotQueueDuplicateConcurrentJobs(t *testing.T) {
 	st := &tileRenderState{entry: catalog.DashboardTileEntry{
 		ID: "synthetic-markdown",
@@ -638,6 +966,122 @@ func TestDashboardMarkdownDoesNotQueueDuplicateConcurrentJobs(t *testing.T) {
 		t.Fatalf("same key queued while in flight: pending=%v in-flight=%v",
 			st.mdPending[0], st.mdInFlight)
 	}
+}
+
+func newMarkdownDashboardViewForTest(t *testing.T, tileCount int) *dashboardView {
+	t.Helper()
+	doc := syntheticDashboardDoc(t, tileCount)
+	for id, tile := range doc.Tiles {
+		tile.Type = "markdown"
+		tile.Content = fmt.Sprintf("synthetic-markdown-output-%s", id)
+		doc.Tiles[id] = tile
+	}
+	v := newDashboardView(&dataSource{}, "dashboard-synthetic-markdown-jobs", "Synthetic markdown jobs", nil, catalog.DefaultTimeframe)
+	v.doc = doc
+	v.documentGeneration = 1
+	v.markdownStyle = glamourMarkdownStyle()
+	v.buildTiles()
+	t.Cleanup(func() {
+		if v.generationCancel != nil {
+			v.generationCancel()
+		}
+		if v.viewCancel != nil {
+			v.viewCancel()
+		}
+	})
+	return v
+}
+
+func markdownInFlightCount(v *dashboardView) int {
+	count := 0
+	for _, st := range v.tiles {
+		count += len(st.mdInFlight)
+	}
+	return count
+}
+
+func driveMarkdownRenderCommandsForTest(t *testing.T, v *dashboardView, commands ...tea.Cmd) []int {
+	t.Helper()
+	queue := append([]tea.Cmd(nil), commands...)
+	var renderedIndices []int
+	for steps := 0; len(queue) > 0; steps++ {
+		if steps >= 10000 {
+			t.Fatal("Markdown render command queue exceeded its test bound")
+		}
+		cmd := queue[0]
+		queue = queue[1:]
+		if cmd == nil {
+			continue
+		}
+		msg := cmd()
+		if msg == nil {
+			continue
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			queue = append(queue, batch...)
+			continue
+		}
+		result, ok := msg.(markdownRenderMsg)
+		if !ok {
+			t.Fatalf("Markdown render command returned %T, want markdownRenderMsg", msg)
+		}
+		renderedIndices = append(renderedIndices, result.tileIndex)
+		next := v.Update(result)
+		if got := markdownInFlightCount(v); got > maxConcurrentMarkdownRenders {
+			t.Fatalf("Markdown update started %d in-flight renders, limit is %d",
+				got, maxConcurrentMarkdownRenders)
+		}
+		if next != nil {
+			queue = append(queue, next)
+		}
+	}
+	return renderedIndices
+}
+
+func markdownRenderMessagesForTest(t *testing.T, cmd tea.Cmd) []markdownRenderMsg {
+	t.Helper()
+	if cmd == nil {
+		return nil
+	}
+	var results []markdownRenderMsg
+	var collect func(tea.Cmd)
+	collect = func(current tea.Cmd) {
+		if current == nil {
+			return
+		}
+		msg := current()
+		if msg == nil {
+			return
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, child := range batch {
+				collect(child)
+			}
+			return
+		}
+		result, ok := msg.(markdownRenderMsg)
+		if !ok {
+			t.Fatalf("Markdown render command returned %T, want markdownRenderMsg", msg)
+		}
+		results = append(results, result)
+	}
+	collect(cmd)
+	return results
+}
+
+func gridOnScreenTileIndicesForTest(v *dashboardView) []int {
+	width, height := max(20, v.width), max(4, v.height)
+	v.ensureTileRangeCache(width, height)
+	bodyH := max(2, height-v.tileRangeCache.headerLines)
+	start := v.scrollY
+	end := start + bodyH - 1
+	var indices []int
+	for index, tileRange := range v.tileRanges {
+		if tileRange.start <= end && tileRange.end >= start {
+			indices = append(indices, index)
+		}
+	}
+	return indices
 }
 
 func completeMarkdownTileForTest(t *testing.T, st *tileRenderState, width, maxLines int, zoomed bool) []string {

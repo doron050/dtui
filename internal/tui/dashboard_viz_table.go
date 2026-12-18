@@ -20,8 +20,9 @@ import (
 var mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 
 const (
-	minGridMarkdownBytes = 4096
-	maxZoomMarkdownBytes = 16 * 1024
+	minGridMarkdownBytes         = 4096
+	maxZoomMarkdownBytes         = 16 * 1024
+	maxConcurrentMarkdownRenders = 2
 )
 
 func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
@@ -71,25 +72,45 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 }
 
 func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
-	var cmds []tea.Cmd
+	inFlight := 0
 	for tileIndex, st := range v.tiles {
+		inFlight += len(st.mdInFlight)
 		for cacheIndex, pending := range st.mdPending {
 			if pending == nil {
 				continue
 			}
-			st.mdPending[cacheIndex] = nil
 			key := pending.key
 			if key.zoomed != v.zoomed || (key.zoomed && tileIndex != v.focus) ||
 				st.mdRequested[cacheIndex] != key {
+				st.mdPending[cacheIndex] = nil
 				continue
 			}
 			if _, running := st.mdInFlight[key]; running {
+				st.mdPending[cacheIndex] = nil
+			}
+		}
+	}
+	if inFlight >= maxConcurrentMarkdownRenders {
+		return nil
+	}
+
+	var cmds []tea.Cmd
+	for _, tileIndex := range v.markdownDispatchOrder() {
+		st := v.tiles[tileIndex]
+		for cacheIndex, pending := range st.mdPending {
+			if pending == nil {
 				continue
 			}
+			key := pending.key
+			if inFlight >= maxConcurrentMarkdownRenders {
+				return tea.Batch(cmds...)
+			}
+			st.mdPending[cacheIndex] = nil
 			if st.mdInFlight == nil {
 				st.mdInFlight = make(map[markdownRenderCacheKey]struct{})
 			}
 			st.mdInFlight[key] = struct{}{}
+			inFlight++
 			state := st
 			generation := v.documentGeneration
 			index := tileIndex
@@ -109,6 +130,27 @@ func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
 		}
 	}
 	return tea.Batch(cmds...)
+}
+
+func (v *dashboardView) markdownDispatchOrder() []int {
+	order := make([]int, 0, len(v.tiles))
+	seen := make(map[int]bool, len(v.tiles))
+	appendTile := func(index int) {
+		if index >= 0 && index < len(v.tiles) && !seen[index] {
+			order = append(order, index)
+			seen[index] = true
+		}
+	}
+	if v.zoomed {
+		appendTile(v.focus)
+	}
+	for _, index := range v.gridOnScreenTileIndices() {
+		appendTile(index)
+	}
+	for index := range v.tiles {
+		appendTile(index)
+	}
+	return order
 }
 
 func (v *dashboardView) handleMarkdownRender(msg markdownRenderMsg) {

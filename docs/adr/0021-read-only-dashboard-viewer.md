@@ -72,6 +72,10 @@ documents. Their enforced budget is:
   depth-weighted total-cost budget of 32 KiB; input beyond the shared complexity
   limit falls back to marked plain text. The byte budget is grid ≈
   lines×width×8 with a 4 KiB minimum and 16 KiB in zoom.
+- At most two Markdown renders run concurrently per dashboard, with the focused
+  zoom tile first, then on-screen tiles, then offscreen tiles. A completed render
+  may warm a suspended or cancelled dashboard's cache but never resumes it or
+  dispatches more work.
 - At most ten dashboard queries are in flight per generation, shared by
   variables and tiles. Tiles released together after a variable chain would
   otherwise load in many serial rounds. A refresh cancels the prior generation
