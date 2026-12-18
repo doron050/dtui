@@ -986,11 +986,11 @@ func dashboardQueryIsContinuation(query string) bool {
 			continue
 		}
 		if strings.HasPrefix(query, "/*") {
-			commentEnd := strings.Index(query, "*/")
+			commentEnd := strings.Index(query[2:], "*/")
 			if commentEnd < 0 {
 				return false
 			}
-			query = query[commentEnd+2:]
+			query = query[commentEnd+4:]
 			continue
 		}
 		return strings.HasPrefix(query, "|")

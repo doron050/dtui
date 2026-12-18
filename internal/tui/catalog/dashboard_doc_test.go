@@ -1672,6 +1672,8 @@ func TestDashboardBaseQueryContinuationWithLeadingComments(t *testing.T) {
 		{name: "multiple line comments", query: "// a\n// b\n\n  | filter y", baseQueryKey: "base", compose: true},
 		{name: "block comment", query: "/* c */\n| filter y", baseQueryKey: "base", compose: true},
 		{name: "multiline block comment", query: "/* multi\nline */ | filter y", baseQueryKey: "base", compose: true},
+		{name: "terminator reuses opener", query: "/*/\n| filter y", baseQueryKey: "base"},
+		{name: "empty block comment", query: "/**/\n| filter y", baseQueryKey: "base", compose: true},
 		{name: "line comment before source", query: "// note\nfetch logs", baseQueryKey: "base"},
 		{name: "unterminated block comment", query: "/* unterminated\n| filter y", baseQueryKey: "base"},
 		{name: "plain continuation", query: "| filter y", baseQueryKey: "base", compose: true},

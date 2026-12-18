@@ -67,12 +67,13 @@ documents. Their enforced budget is:
   budget use their defaults and show a visible notice.
 - Tile queries run only for tiles intersecting the viewport plus one screen of
   lookahead.
-- At most ten dashboard queries are in flight, shared by variables and tiles.
-  Tiles released together after a variable chain would otherwise load in many
-  serial rounds.
-- A new generation cancels the previous generation.
-- Refresh and auto-refresh re-query only loaded, in-range tiles and unresolved
-  variables.
+- At most ten dashboard queries are in flight per generation, shared by
+  variables and tiles. Tiles released together after a variable chain would
+  otherwise load in many serial rounds. A refresh cancels the prior generation
+  but can start new queries before the backend finishes canceling its requests.
+- Refresh and auto-refresh re-query loaded tiles and pending/queued tiles that
+  remain in range, plus unresolved query variables. Tiles waiting on those
+  variables are scheduled as the variables resolve.
 
 Changing the timeframe definition or global/dashboard segments re-resolves
 already-resolved query variables and their dependents; selections are retained
