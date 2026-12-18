@@ -1170,6 +1170,7 @@ func TestDashboardDocumentVersionSupportIsExplicitAndBestEffort(t *testing.T) {
 		version   int
 		supported bool
 	}{
+		{version: 17, supported: false},
 		{version: 18, supported: false},
 		{version: 19, supported: true},
 		{version: 20, supported: true},

@@ -224,12 +224,19 @@ func TestDashboardUnsupportedDocumentVersionShowsNotice(t *testing.T) {
 	v := dashboardGalleryView(t)
 	v.doc.Version = 22
 	supportedView := ansi.Strip(v.View(100, 30))
-	if strings.Contains(supportedView, "outside the supported version") {
+	if strings.Contains(supportedView, "outside the supported versions") {
 		t.Fatalf("supported dashboard version shows an unsupported-version notice:\n%s", supportedView)
+	}
+	v.doc.Version = 17
+	belowRangeView := ansi.Strip(v.View(100, 30))
+	wantBelowRange := "⚠ Dashboard document version 17 is outside the supported versions 19–22; parsed best-effort"
+	if !strings.Contains(belowRangeView, wantBelowRange) {
+		t.Fatalf("below-range dashboard version notice = %q, want %q", belowRangeView, wantBelowRange)
 	}
 	v.doc.Version = 23
 	view := ansi.Strip(v.View(100, 30))
-	if !strings.Contains(view, "version 23") || !strings.Contains(view, "best-effort") {
+	wantAboveRange := "⚠ Dashboard document version 23 is outside the supported versions 19–22; parsed best-effort"
+	if !strings.Contains(view, wantAboveRange) {
 		t.Fatalf("unsupported dashboard version has no visible notice:\n%s", view)
 	}
 }

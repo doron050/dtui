@@ -19,7 +19,7 @@ const DashboardWildcardToken = "3420b2ac-f1cf-4b24-b62d-61ba1ba8ed05*"
 const DashboardGridCols = 24
 
 const DashboardDocSupportedVersion = 22
-const dashboardDocMinimumSupportedVersion = 19
+const DashboardDocMinimumSupportedVersion = 19
 
 // DashboardDoc is the parsed JSON body of a Dynatrace dashboard document
 // (document API, type=="dashboard").
@@ -932,7 +932,7 @@ func ParseDashboardDoc(raw []byte) (*DashboardDoc, error) {
 // DashboardDocVersionSupported reports whether a document version has been
 // observed and supported by the viewer.
 func DashboardDocVersionSupported(version int) bool {
-	return version >= dashboardDocMinimumSupportedVersion && version <= DashboardDocSupportedVersion
+	return version >= DashboardDocMinimumSupportedVersion && version <= DashboardDocSupportedVersion
 }
 
 // OrderedTiles returns all tiles sorted in natural reading order: top-to-bottom
