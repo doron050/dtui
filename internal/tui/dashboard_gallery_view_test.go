@@ -17,6 +17,102 @@ import (
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
 
+func TestDashboardGalleryFixedHeightZoomFitsViewport(t *testing.T) {
+	v := dashboardGalleryView(t)
+	fixedHeightSlugs := []string{
+		"single-plain", "single-sparkline", "single-trend", "single-threshold",
+		"meter-custom", "meter-field", "gauge",
+		"line-multi", "line-multi-legend", "area-series", "bar-series", "band-series",
+		"bars-vertical-grouped", "bars-vertical-stacked",
+		"pie-relative", "pie-absolute", "donut",
+		"histogram", "heatmap-records", "heatmap-timeseries", "scatterplot",
+	}
+	sizes := []struct {
+		width  int
+		height int
+	}{
+		{width: 100, height: 30},
+		{width: 80, height: 24},
+	}
+	for _, size := range sizes {
+		for _, slug := range fixedHeightSlugs {
+			index := dashboardGallerySlugIndex(slug)
+			v.focus = index
+			v.zoomed = true
+			v.zoomScroll = 0
+			screen := ansi.Strip(v.View(size.width, size.height))
+			lines := strings.Split(screen, "\n")
+			if len(lines) > size.height {
+				t.Errorf("%s zoom at %dx%d has %d lines", slug, size.width, size.height, len(lines))
+			}
+			for lineIndex, line := range lines {
+				if width := ansi.StringWidth(line); width > size.width {
+					t.Errorf("%s zoom at %dx%d line %d has width %d", slug, size.width, size.height, lineIndex+1, width)
+				}
+			}
+		}
+	}
+}
+
+func TestDashboardGalleryZoomShowsChartAxesAndLegend(t *testing.T) {
+	v := dashboardGalleryView(t)
+	timeseriesSlugs := []string{
+		"line-multi", "line-multi-legend", "area-series", "bar-series", "band-series", "heatmap-timeseries",
+	}
+	for _, size := range []struct {
+		width  int
+		height int
+	}{{width: 100, height: 30}, {width: 80, height: 24}} {
+		for _, slug := range timeseriesSlugs {
+			index := dashboardGallerySlugIndex(slug)
+			v.focus = index
+			v.zoomed = true
+			v.zoomScroll = 0
+			screen := ansi.Strip(v.View(size.width, size.height))
+			if !strings.Contains(screen, "Dec 13 23:00") {
+				t.Errorf("%s zoom at %dx%d is missing its time axis", slug, size.width, size.height)
+			}
+		}
+
+		index := dashboardGallerySlugIndex("line-multi-legend")
+		v.focus = index
+		v.zoomed = true
+		v.zoomScroll = 0
+		screen := ansi.Strip(v.View(size.width, size.height))
+		series := extractTimeseries(v.tiles[index].records, v.tiles[index].entry.Tile.VisualizationSettings)
+		if len(series) == 0 {
+			t.Fatal("line-multi-legend has no timeseries")
+		}
+		if last := series[len(series)-1].name; !strings.Contains(screen, catalog.SafeText(last)) {
+			t.Errorf("line-multi-legend zoom at %dx%d is missing last legend entry %q", size.width, size.height, last)
+		}
+
+		index = dashboardGallerySlugIndex("scatterplot")
+		v.focus = index
+		v.zoomed = true
+		v.zoomScroll = 0
+		screen = ansi.Strip(v.View(size.width, size.height))
+		st := v.tiles[index]
+		xLabel := st.entry.Tile.VisualizationSettings.DataMapping.X
+		if axes := st.entry.Tile.VisualizationSettings.Axes; axes != nil &&
+			axes.XAxis != nil && axes.XAxis.Label != "" {
+			xLabel = axes.XAxis.Label
+		}
+		if !strings.Contains(screen, xLabel) {
+			t.Errorf("scatterplot zoom at %dx%d is missing x-axis label %q", size.width, size.height, xLabel)
+		}
+	}
+}
+
+func dashboardGallerySlugIndex(slug string) int {
+	for i, candidate := range dashboardGallerySlugs {
+		if candidate == slug {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestDashboardColorRuleColorSpecsAndCSSFallback(t *testing.T) {
 	doc, err := catalog.ParseDashboardDoc([]byte(`{
 		"tiles": {"1": {"visualizationSettings": {"coloring": {"colorRules": [

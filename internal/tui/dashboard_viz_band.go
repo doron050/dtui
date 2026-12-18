@@ -46,7 +46,7 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 	if len(series) > 1 {
 		legendLines = 1
 	}
-	chartH := max(1, maxLines-axisLines-legendLines)
+	chartH := dashboardChartCanvasHeight(maxLines-axisLines-legendLines, zoomed)
 	maxBuckets := max(1, (chartW+1)/(len(series)+1))
 	bucketLimit := min(buckets, maxBuckets)
 	seriesValues := make([][]float64, len(series))
@@ -193,7 +193,15 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if maxLines < 1 {
 		return nil
 	}
-	chartH := max(1, maxLines-1)
+	startLabel, endLabel := "", ""
+	if len(st.records) > 0 {
+		startLabel, endLabel = extractTimeframeLabels(st.records[0])
+	}
+	axisLines := 0
+	if startLabel != "" {
+		axisLines = 1
+	}
+	chartH := dashboardChartCanvasHeight(maxLines-axisLines-1, zoomed)
 	lows := resampleSeries(series[low].values, chartW)
 	highs := resampleSeries(series[high].values, chartW)
 	avgs := []float64(nil)
@@ -244,6 +252,9 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 			}
 		}
 		out = append(out, line.String())
+	}
+	if axisLines > 0 {
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabels(startLabel, endLabel, chartW)))
 	}
 	legend := series[low].name + " – " + series[high].name
 	if avg >= 0 {

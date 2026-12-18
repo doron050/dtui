@@ -147,11 +147,19 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 			}
 			return fitDashboardLines([]string{theme.Dim.Render("∅ no data in timeframe")}, width, maxLines)
 		}
-		lines := renderDataTile(st, width, maxLines, zoomed)
+		noticeText := ""
 		if zoomed {
 			if notice, ok := noticeFor(st.queryNotices); ok {
-				lines = append([]string{theme.Error.Render("⚠ " + notice.text)}, lines...)
+				noticeText = "⚠ " + notice.text
 			}
+		}
+		renderMaxLines := maxLines
+		if noticeText != "" {
+			renderMaxLines = max(1, renderMaxLines-1)
+		}
+		lines := renderDataTile(st, width, renderMaxLines, zoomed)
+		if noticeText != "" {
+			lines = append([]string{theme.Error.Render(noticeText)}, lines...)
 		}
 		return fitDashboardLines(lines, width, maxLines)
 	default:
@@ -226,6 +234,34 @@ func renderDataTile(st *tileRenderState, width, maxLines int, zoomed bool) []str
 	default:
 		return renderTableTile(st, width, maxLines, zoomed)
 	}
+}
+
+const dashboardZoomChartMaxRows = 24
+
+func dashboardZoomUsesFixedHeight(st *tileRenderState) bool {
+	if st == nil || st.entry.Tile.Type != "data" {
+		return false
+	}
+	switch st.entry.Tile.Visualization {
+	case "lineChart", "areaChart", "bandChart", "heatmap", "scatterplot", "histogram",
+		"singleValue", "meterBar", "gauge", "pieChart", "donutChart":
+		return true
+	case "barChart":
+		return hasTimeseriesShape(st.records)
+	case "categoricalBarChart":
+		settings := st.entry.Tile.VisualizationSettings.ChartSettings
+		return settings != nil && settings.CategoricalBarChartSettings != nil &&
+			strings.EqualFold(settings.CategoricalBarChartSettings.Layout, "vertical")
+	default:
+		return false
+	}
+}
+
+func dashboardChartCanvasHeight(height int, zoomed bool) int {
+	if zoomed {
+		height = min(height, dashboardZoomChartMaxRows)
+	}
+	return max(1, height)
 }
 
 func padRight(s string, w int) string {

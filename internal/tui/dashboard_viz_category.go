@@ -219,7 +219,7 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 	if len(fields) > 1 {
 		footerLines++
 	}
-	chartH := max(1, maxLines-footerLines)
+	chartH := dashboardChartCanvasHeight(maxLines-footerLines, zoomed)
 	groupGaps := max(0, len(items)-1)
 	availableBarWidth := max(1, width-1-groupGaps)
 	barW := min(12, max(1, availableBarWidth/(len(items)*barsPerGroup)))

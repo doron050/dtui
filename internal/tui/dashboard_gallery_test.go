@@ -143,9 +143,11 @@ func dashboardGalleryRun(dql string) ([]map[string]any, error) {
 		}}, nil
 	case "band-series":
 		return []map[string]any{{
-			"lo":  []any{"1000000", "2000000", "3000000", "2000000", "4000000"},
-			"avg": []any{"2000000", "3000000", "5000000", "4000000", "6000000"},
-			"hi":  []any{"3000000", "5000000", "7000000", "6000000", "8000000"},
+			"lo":        []any{"1000000", "2000000", "3000000", "2000000", "4000000"},
+			"avg":       []any{"2000000", "3000000", "5000000", "4000000", "6000000"},
+			"hi":        []any{"3000000", "5000000", "7000000", "6000000", "8000000"},
+			"timeframe": map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T00:10:00Z"},
+			"interval":  "300000000000",
 		}}, nil
 	case "bars-horizontal-grouped", "bars-horizontal-stacked", "bars-vertical-grouped", "bars-vertical-stacked":
 		return []map[string]any{

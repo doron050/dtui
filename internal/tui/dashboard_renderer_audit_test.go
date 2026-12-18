@@ -40,6 +40,76 @@ func TestDashboardCardBodyMaxLinesUsesLayoutHeight(t *testing.T) {
 	}
 }
 
+func TestDashboardZoomHeightClassification(t *testing.T) {
+	seriesRecords := []map[string]any{{"values": []any{1, 2, 3}}}
+	for _, viz := range []string{
+		"lineChart", "areaChart", "barChart", "bandChart", "heatmap", "scatterplot", "histogram",
+		"singleValue", "meterBar", "gauge", "pieChart", "donutChart",
+	} {
+		state := &tileRenderState{
+			entry:   catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Type: "data", Visualization: viz}},
+			records: seriesRecords,
+		}
+		if !dashboardZoomUsesFixedHeight(state) {
+			t.Errorf("%s should use a fixed zoom height", viz)
+		}
+	}
+	for _, layout := range []string{"vertical", "VERTICAL"} {
+		state := &tileRenderState{
+			entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+				Type:          "data",
+				Visualization: "categoricalBarChart",
+				VisualizationSettings: catalog.DashboardVizSettings{ChartSettings: &catalog.DashboardChartCfg{
+					CategoricalBarChartSettings: &catalog.DashboardCategoricalChartCfg{Layout: layout},
+				}},
+			}},
+		}
+		if !dashboardZoomUsesFixedHeight(state) {
+			t.Errorf("categorical layout %q should use a fixed zoom height", layout)
+		}
+	}
+
+	for _, viz := range []string{
+		"table", "raw", "recordList", "recordView", "topList", "treemap", "honeycomb", "unknown",
+	} {
+		state := &tileRenderState{entry: catalog.DashboardTileEntry{
+			Tile: catalog.DashboardTile{Type: "data", Visualization: viz},
+		}}
+		if dashboardZoomUsesFixedHeight(state) {
+			t.Errorf("%s should retain the large scrollable zoom limit", viz)
+		}
+	}
+	horizontalBars := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Type: "data", Visualization: "barChart"}},
+		records: []map[string]any{{
+			"service": "checkout",
+			"value":   3,
+		}},
+	}
+	if dashboardZoomUsesFixedHeight(horizontalBars) {
+		t.Error("categorical horizontal bars should retain the large scrollable zoom limit")
+	}
+	for _, layout := range []string{"", "horizontal"} {
+		state := &tileRenderState{
+			entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+				Type:          "data",
+				Visualization: "categoricalBarChart",
+				VisualizationSettings: catalog.DashboardVizSettings{ChartSettings: &catalog.DashboardChartCfg{
+					CategoricalBarChartSettings: &catalog.DashboardCategoricalChartCfg{Layout: layout},
+				}},
+			}},
+		}
+		if dashboardZoomUsesFixedHeight(state) {
+			t.Errorf("categorical layout %q should retain the large scrollable zoom limit", layout)
+		}
+	}
+	if dashboardZoomUsesFixedHeight(&tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Type: "markdown", Visualization: "lineChart"}},
+	}) {
+		t.Error("markdown should retain the large scrollable zoom limit")
+	}
+}
+
 func TestDashboardGridAlignsCardBottomsWithinRows(t *testing.T) {
 	single := &tileRenderState{
 		entry: catalog.DashboardTileEntry{

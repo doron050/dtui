@@ -173,7 +173,7 @@ func TestDashboardTimeseriesChartsUseFullWidthAndMiddleAxisLabels(t *testing.T) 
 	for _, tc := range []struct {
 		row   int
 		label string
-	}{{row: 0, label: "8M"}, {row: 5, label: "4.5M"}, {row: 10, label: "1M"}} {
+	}{{row: 0, label: "8M"}, {row: 5, label: "4.5M"}, {row: 9, label: "1M"}} {
 		line := ansi.Strip(bandLines[tc.row])
 		if !strings.Contains(line, tc.label) || !strings.Contains(line, "┤") {
 			t.Errorf("band chart row %d is missing compact y-axis label %q:\n%s",

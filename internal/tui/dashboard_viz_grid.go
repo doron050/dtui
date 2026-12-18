@@ -59,7 +59,7 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if len(buckets) > limit {
 		buckets = buckets[:limit]
 	}
-	chartH := max(1, maxLines-2)
+	chartH := dashboardChartCanvasHeight(maxLines-2, zoomed)
 	if maxValue == 0 {
 		maxValue = 1
 	}
@@ -233,6 +233,9 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	}
 	cellW := max(1, min(8, (width-labelW-1)/len(xs)-1))
 	rowLimit := maxLines - 1
+	if zoomed {
+		rowLimit = min(rowLimit, dashboardZoomChartMaxRows)
+	}
 	if len(ys) > rowLimit {
 		ys = ys[:max(1, rowLimit)]
 	}
@@ -307,6 +310,9 @@ func renderTimeseriesHeatmap(st *tileRenderState, width, maxLines int, zoomed bo
 	rows := maxLines
 	if startLabel != "" {
 		rows--
+	}
+	if zoomed {
+		rows = min(rows, dashboardZoomChartMaxRows)
 	}
 	if len(series) > rows {
 		series = series[:rows]
@@ -472,7 +478,7 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 		max(ansi.StringWidth(yAxisLabels[1]), ansi.StringWidth(yAxisLabels[2]))))
 	yAxisW = min(yAxisW, max(1, width-2))
 	canvasW := max(1, width-yAxisW-1)
-	canvasH := max(1, maxLines-2)
+	canvasH := dashboardChartCanvasHeight(maxLines-2, zoomed)
 	canvas := make([][]string, canvasH)
 	for y := range canvas {
 		canvas[y] = make([]string, canvasW)

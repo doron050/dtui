@@ -111,6 +111,7 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 		}
 		return clampLines(out, maxLines)
 	}
+	chartH = dashboardChartCanvasHeight(chartH, zoomed)
 
 	// Compute shared Y range across plotted series.
 	minV, maxV := math.Inf(1), math.Inf(-1)

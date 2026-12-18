@@ -103,6 +103,10 @@ func TestDashboardGallerySnapshots(t *testing.T) {
 		driveCmd(gallery, gallery.Update(spinnerTickMsg{}))
 		assertSnapshot(t, "dashboard-tile-"+dashboardGallerySlugs[i]+"-zoom-100x30",
 			ansi.Strip(gallery.View(100, 30)))
+		if dashboardGallerySlugs[i] == "line-multi-legend" || dashboardGallerySlugs[i] == "area-series" {
+			assertSnapshot(t, "dashboard-tile-"+dashboardGallerySlugs[i]+"-zoom-160x50",
+				ansi.Strip(gallery.View(160, 50)))
+		}
 		gallery.zoomed = false
 		layout := entry.Layout
 		if layout.W <= 0 {

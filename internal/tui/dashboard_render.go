@@ -530,7 +530,6 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 		return ""
 	}
 	innerW := max(12, width-4)
-	bodyLines := renderTileBody(st, innerW, 200, true)
 
 	titleText := dashboardTileTitle(st.entry)
 	badge := catalog.SafeText(tileVizBadge(st.entry.Tile))
@@ -550,6 +549,11 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 		lines = append(lines, dropLine)
 	}
 	lines = append(lines, theme.Rule.Render(strings.Repeat("─", width)))
+	maxLines := 200
+	if dashboardZoomUsesFixedHeight(st) {
+		maxLines = max(1, bodyH-lipgloss.Height(strings.Join(lines, "\n")))
+	}
+	bodyLines := renderTileBody(st, innerW, maxLines, true)
 	lines = append(lines, bodyLines...)
 
 	maxScroll := max(0, len(lines)-bodyH)
