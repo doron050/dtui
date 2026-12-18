@@ -1581,8 +1581,8 @@ the user intended.
   a Goldmark preflight rejects tokens over 256 runes and applies a depth cap
   of 8 with a 32 KiB depth-weighted total-cost budget. Callers show marked
   plain text when that shared complexity limit is exceeded. Dashboard data-URI
-  image syntax is replaced with an escaped visible placeholder before truncation
-  (including inside fenced code blocks).
+  image placeholders are escaped and cached by raw tile content before
+  truncation; the regex also replaces matching syntax inside fenced code blocks.
 - **The palette is adaptive with explicit fallbacks.** Every color in
   `internal/tui/theme` is a `lipgloss.CompleteAdaptiveColor`: truecolor hex
   (Catppuccin Mocha/Latte) plus hand-picked ANSI-256 and ANSI-16 fallbacks per

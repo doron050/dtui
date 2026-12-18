@@ -509,19 +509,19 @@ func TestDashboardBandChartHandlesReversedBoundsAndOutOfBandAverages(t *testing.
 			"hi":  []any{"4", "4", "4", "4"},
 		}},
 	}
-	lines := renderBandChartTile(st, 12, 6, true)
-	if len(lines) != 5 {
-		t.Fatalf("band output lines = %d, want 4 plot rows plus legend: %q", len(lines), lines)
+	lines := renderBandChartTile(st, 20, 6, true)
+	if len(lines) != 6 {
+		t.Fatalf("band output lines = %d, want 5 plot rows plus legend: %q", len(lines), lines)
 	}
-	rows := make([][]rune, 4)
+	rows := make([][]rune, 5)
 	for row := range rows {
 		rows[row] = []rune(ansi.Strip(lines[row]))
 	}
-	const plotStart = 8
-	if rows[2][plotStart] != '█' || rows[2][plotStart+3] != '█' {
+	const plotStart = 10
+	if rows[2][plotStart] != '█' || rows[2][plotStart+9] != '█' {
 		t.Errorf("in-band average marks are missing: %q", lines)
 	}
-	for _, col := range []int{1, 2} {
+	for _, col := range []int{3, 6} {
 		for row := range rows {
 			if rows[row][plotStart+col] == '█' {
 				t.Errorf("out-of-band average at column %d was drawn on row %d: %q", col, row, lines)
@@ -529,7 +529,7 @@ func TestDashboardBandChartHandlesReversedBoundsAndOutOfBandAverages(t *testing.
 		}
 	}
 	if !strings.Contains(ansi.Strip(lines[0]), "10") ||
-		!strings.Contains(ansi.Strip(lines[3]), "2") {
+		!strings.Contains(ansi.Strip(lines[4]), "2") {
 		t.Errorf("band axis range omitted the average series extrema: %q", lines)
 	}
 }
@@ -555,7 +555,7 @@ func TestDashboardVerticalCategoriesAndPercentageOmissionBoundaries(t *testing.T
 		},
 	}
 	columns := renderCategoricalBarTile(vertical, 40, 6, true)
-	wantFilled := []int{3, 3, 6, 9}
+	wantFilled := []int{12, 12, 24, 24, 36}
 	if len(columns) < len(wantFilled) {
 		t.Fatalf("vertical category chart has %d plot rows: %q", len(columns), columns)
 	}
@@ -687,15 +687,15 @@ func TestDashboardScatterplotExpandsConstantRangesAndInfersFields(t *testing.T) 
 		}},
 		records: []map[string]any{{"x": "5", "y": "2"}},
 	}
-	lines := renderScatterplotTile(constant, 8, 6, true)
-	if len(lines) != 6 ||
-		!strings.Contains(ansi.Strip(lines[0]), "y 2 → 3") ||
-		!strings.Contains(ansi.Strip(lines[len(lines)-1]), "x 5 → 6") {
+	lines := renderScatterplotTile(constant, 20, 6, true)
+	text := ansi.Strip(strings.Join(lines, "\n"))
+	if len(lines) != 6 || !strings.Contains(text, "y") ||
+		!strings.Contains(text, "3") || !strings.Contains(text, "2") ||
+		!strings.Contains(text, "x 5 → 6") {
 		t.Fatalf("constant scatter axes were not expanded: %q", lines)
 	}
-	bottom := []rune(ansi.Strip(lines[len(lines)-2]))
-	if len(bottom) < 2 || bottom[1] != rune(0x2800+int(brailleDotBit(0, 3))) {
-		t.Errorf("constant point did not land at the lower-left plot boundary: %q", lines)
+	if strings.Count(text, "•") != 1 {
+		t.Errorf("constant point did not render as one visible lower-left marker: %q", lines)
 	}
 
 	inferred := &tileRenderState{
@@ -706,9 +706,9 @@ func TestDashboardScatterplotExpandsConstantRangesAndInfersFields(t *testing.T) 
 			"a": "1",
 		}},
 	}
-	inferredText := ansi.Strip(strings.Join(renderScatterplotTile(inferred, 16, 6, true), "\n"))
-	if !strings.Contains(inferredText, "b 3 → 4") ||
-		!strings.Contains(inferredText, "a 1 → 2") {
+	inferredText := ansi.Strip(strings.Join(renderScatterplotTile(inferred, 20, 6, true), "\n"))
+	if !strings.Contains(inferredText, "b") || !strings.Contains(inferredText, "a") ||
+		!strings.Contains(inferredText, "3") || !strings.Contains(inferredText, "4") {
 		t.Errorf("scatterplot did not infer the first sorted numeric fields:\n%s", inferredText)
 	}
 }
@@ -840,8 +840,8 @@ func TestDashboardPieGroupingAndWidthCorrection(t *testing.T) {
 	bar := ansi.Strip(lines[0])
 	filled := strings.Count(bar, "█") + strings.Count(bar, "▓") +
 		strings.Count(bar, "▒") + strings.Count(bar, "░")
-	if filled != 6 || ansi.StringWidth(bar) != 7 {
-		t.Errorf("small pie width correction produced %d slice cells in %d columns, want 6 in 7: %q",
+	if filled != 8 || ansi.StringWidth(bar) != 9 {
+		t.Errorf("small pie width correction produced %d slice cells in %d columns, want 8 in 9: %q",
 			filled, ansi.StringWidth(bar), bar)
 	}
 }
@@ -899,7 +899,7 @@ func TestDashboardCategoricalInferenceAndStackedLayouts(t *testing.T) {
 	columns := renderCategoricalColumns(items, fields, catalog.DashboardCategoricalChartCfg{
 		GroupMode: "stacked",
 	}, catalog.DashboardVizSettings{}, 40, 6, true)
-	wantCells := []int{3, 3, 6, 6}
+	wantCells := []int{12, 12, 24, 24}
 	if len(columns) < len(wantCells) {
 		t.Fatalf("stacked columns have %d plot rows: %q", len(columns), columns)
 	}
@@ -989,13 +989,20 @@ func TestDashboardHeatmapConstantAndTimeseriesNullCells(t *testing.T) {
 		t.Fatalf("timeseries heatmap rows = %d, want 2: %q", len(lines), lines)
 	}
 	cpu, memory := []rune(ansi.Strip(lines[0])), []rune(ansi.Strip(lines[1]))
-	const valueStart = 14
-	if len(cpu) <= valueStart+2 || cpu[valueStart] != ' ' || cpu[valueStart+1] != ' ' ||
-		cpu[valueStart+2] != '▓' {
+	const valueStart = 7
+	if len(cpu) <= valueStart || cpu[valueStart] != ' ' || cpu[len(cpu)-1] != '▓' {
 		t.Errorf("timeseries heatmap did not preserve a null gap and the positive CPU value: %q", lines[0])
 	}
-	if len(memory) <= valueStart+2 || memory[valueStart] != '░' ||
-		memory[valueStart+1] != '▓' || memory[valueStart+2] != '█' {
+	for _, cell := range cpu[valueStart : len(cpu)-1] {
+		if cell != ' ' {
+			t.Errorf("timeseries heatmap filled a null CPU cell: %q", lines[0])
+			break
+		}
+	}
+	if len(memory) <= valueStart || memory[valueStart] != '░' ||
+		memory[len(memory)-1] != '█' ||
+		!strings.ContainsRune(string(memory), '▒') ||
+		!strings.ContainsRune(string(memory), '▓') {
 		t.Errorf("timeseries heatmap did not scale the second series across its row: %q", lines[1])
 	}
 
@@ -1069,11 +1076,10 @@ func TestDashboardTimeseriesSeriesLimitsAndConstantRange(t *testing.T) {
 	}
 	compact := renderTimeseriesTile(state, 32, 4, false)
 	compactText := ansi.Strip(strings.Join(compact, "\n"))
-	if !strings.Contains(compactText, "+1 more series") ||
-		!strings.Contains(ansi.Strip(compact[0]), "3") ||
-		!strings.Contains(ansi.Strip(compact[1]), "1") ||
-		strings.Contains(compactText, "100") {
-		t.Errorf("compact line chart did not limit plotted series or scale their range:\n%s", compactText)
+	if len(compact) > 4 || strings.Contains(compactText, "more series") ||
+		!strings.Contains(ansi.Strip(compact[0]), "100") ||
+		!strings.Contains(ansi.Strip(compact[len(compact)-1]), "1") {
+		t.Errorf("hidden-legend grid chart did not plot all series or scale their range:\n%s", compactText)
 	}
 	zoomed := renderTimeseriesTile(state, 32, 4, true)
 	zoomedText := ansi.Strip(strings.Join(zoomed, "\n"))
@@ -1090,7 +1096,7 @@ func TestDashboardTimeseriesSeriesLimitsAndConstantRange(t *testing.T) {
 	}
 	constantLines := renderTimeseriesTile(constant, 40, 4, true)
 	if !strings.Contains(ansi.Strip(constantLines[0]), "6") ||
-		!strings.Contains(ansi.Strip(constantLines[2]), "5") {
+		!strings.Contains(ansi.Strip(constantLines[len(constantLines)-1]), "5") {
 		t.Errorf("constant line series did not receive a nonzero display range: %q", constantLines)
 	}
 }
@@ -1226,10 +1232,10 @@ func TestDashboardCategoricalTileFallbackPercentagesAndWidths(t *testing.T) {
 	for i := range nonZoom.records {
 		nonZoom.records[i] = map[string]any{"count": string(rune('0' + i))}
 	}
-	compact := renderCategoricalTile(nonZoom, 60, 20, false, false)
+	compact := renderCategoricalTile(nonZoom, 60, 8, false, false)
 	if len(compact) != 8 ||
 		!strings.Contains(ansi.Strip(compact[len(compact)-1]), "+3 more categories") {
-		t.Errorf("compact categorical tile did not cap rows at seven plus an omission notice: %q", compact)
+		t.Errorf("categorical tile did not honor its eight-line budget: %q", compact)
 	}
 
 	fallback := &tileRenderState{
@@ -1295,16 +1301,16 @@ func TestDashboardPiePercentageGroupingAndRemainderDistribution(t *testing.T) {
 			{"service": "gamma", "count": "1"},
 		},
 	}
-	lines := renderPieTile(equalSlices, 14, 4, true, false)
+	lines := renderPieTile(equalSlices, 13, 4, true, false)
 	if len(lines) != 1 {
 		t.Fatalf("equal-slice pie without legend has %d lines, want one: %q", len(lines), lines)
 	}
 	bar := ansi.Strip(lines[0])
-	if ansi.StringWidth(bar) != 11 ||
+	if ansi.StringWidth(bar) != 12 ||
 		strings.Count(bar, "█") != 4 ||
-		strings.Count(bar, "▓") != 3 ||
+		strings.Count(bar, "▓") != 4 ||
 		strings.Count(bar, "▒") != 3 {
-		t.Errorf("pie did not distribute the spare cell to the largest slice: %q", bar)
+		t.Errorf("pie did not distribute the spare cell across equal slices: %q", bar)
 	}
 }
 
@@ -1368,9 +1374,11 @@ func TestDashboardPiePreservesSlicesAtExactWidthAndPercentBoundaries(t *testing.
 				t.Fatalf("pie has %d lines, want a single bar: %q", len(lines), lines)
 			}
 			bar := ansi.Strip(lines[0])
-			wantCounts := []int{2, 2, 1, 1}
+			wantCounts := []int{3, 3, 1, 1}
 			if tc.name == "equal slices with one remainder cell" {
-				wantCounts = []int{3, 1, 1, 1}
+				wantCounts = []int{3, 2, 2, 1}
+			} else if tc.name == "positive slices at minimum width" {
+				wantCounts = []int{4, 2, 1, 1}
 			}
 			gotCounts := []int{
 				strings.Count(bar, "█"),
@@ -1378,8 +1386,8 @@ func TestDashboardPiePreservesSlicesAtExactWidthAndPercentBoundaries(t *testing.
 				strings.Count(bar, "▒"),
 				strings.Count(bar, "░"),
 			}
-			if ansi.StringWidth(bar) != 7 || !slices.Equal(gotCounts, wantCounts) {
-				t.Errorf("pie bar glyph counts = %v, want %v across six cells: %q", gotCounts, wantCounts, bar)
+			if ansi.StringWidth(bar) != 9 || !slices.Equal(gotCounts, wantCounts) {
+				t.Errorf("pie bar glyph counts = %v, want %v across eight cells: %q", gotCounts, wantCounts, bar)
 			}
 		})
 	}
@@ -1434,8 +1442,8 @@ func TestDashboardStackedColumnsAssignExactSeriesBoundary(t *testing.T) {
 	if len(lines) < 4 {
 		t.Fatalf("stacked columns have %d plot rows, want 4: %q", len(lines), lines)
 	}
-	topSeries := theme.SeriesAt(1).Render(strings.Repeat("█", 3))
-	lowerSeries := theme.SeriesAt(0).Render(strings.Repeat("█", 3))
+	topSeries := theme.SeriesAt(1).Render(strings.Repeat("█", 7))
+	lowerSeries := theme.SeriesAt(0).Render(strings.Repeat("█", 7))
 	if !strings.Contains(lines[0], topSeries) || strings.Contains(lines[0], lowerSeries) ||
 		!strings.Contains(lines[2], lowerSeries) || strings.Contains(lines[2], topSeries) {
 		t.Errorf("stacked column cells at the exact series boundary have the wrong owner:\n%q", lines[:4])

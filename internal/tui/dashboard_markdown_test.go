@@ -406,6 +406,10 @@ func TestDashboardMarkdownTextAfterLargeDataURIImageSurvivesTruncation(t *testin
 	if !key.truncated {
 		t.Fatal("prepared input was not truncated")
 	}
+	if key.originalBytes != len(raw) || len(key.input) >= key.originalBytes {
+		t.Fatalf("truncation sizes are not prepared/original byte counts: kept=%d original=%d want original=%d",
+			len(key.input), key.originalBytes, len(raw))
+	}
 	if strings.Contains(key.input, "base64") || !strings.Contains(key.input, marker) ||
 		!strings.Contains(rendered, marker) {
 		t.Fatalf("large image consumed the budget before following text: key=%+v\n%s", key, rendered)
@@ -413,6 +417,41 @@ func TestDashboardMarkdownTextAfterLargeDataURIImageSurvivesTruncation(t *testin
 	wantNotice := fmt.Sprintf("showing %d of %d KB", markdownKilobytes(len(key.input)), markdownKilobytes(len(raw)))
 	if !strings.Contains(rendered, wantNotice) {
 		t.Fatalf("truncation notice %q does not report prepared/original sizes:\n%s", wantNotice, rendered)
+	}
+}
+
+func TestDashboardDataURIImagePreparationCachesByRawMarkdown(t *testing.T) {
+	originalPreparer := dashboardMarkdownImagePreparer
+	t.Cleanup(func() {
+		dashboardMarkdownImagePreparer = originalPreparer
+	})
+	calls := 0
+	dashboardMarkdownImagePreparer = func(raw string) string {
+		calls++
+		return replaceDashboardDataURIImages(raw)
+	}
+	raw := "# Synthetic\n\n![Image](data:image/png;base64,abc)"
+	st := &tileRenderState{entry: catalog.DashboardTileEntry{
+		ID:   "synthetic-markdown-image-cache",
+		Tile: catalog.DashboardTile{Type: "markdown", Content: raw},
+	}}
+
+	renderMarkdownTile(st, 80, 8, false)
+	renderMarkdownTile(st, 80, 8, false)
+	if calls != 1 {
+		t.Fatalf("unchanged markdown was prepared %d times, want once", calls)
+	}
+	if st.mdPreparedRaw != raw || !strings.Contains(st.mdPreparedText, "[image: Image]") {
+		t.Fatalf("prepared markdown cache is not keyed to raw content: raw=%q prepared=%q", st.mdPreparedRaw, st.mdPreparedText)
+	}
+
+	st.entry.Tile.Content = raw + "\nchanged"
+	renderMarkdownTile(st, 80, 8, false)
+	if calls != 2 {
+		t.Fatalf("changed markdown was prepared %d times, want once more", calls)
+	}
+	if st.mdPreparedRaw != st.entry.Tile.Content {
+		t.Fatalf("changed raw markdown did not replace the cache key: %q", st.mdPreparedRaw)
 	}
 }
 

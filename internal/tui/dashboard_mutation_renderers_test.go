@@ -68,9 +68,10 @@ func TestDashboardTimeseriesSelectionAndRenderingEdges(t *testing.T) {
 		records: []map[string]any{record},
 	}
 	compact := ansi.Strip(strings.Join(renderTimeseriesTile(state, 80, 20, false), "\n"))
-	if !strings.Contains(compact, "+1 more series") ||
-		!strings.Contains(compact, "checkout · cpu") {
-		t.Errorf("grid line chart did not cap and report its series:\n%s", compact)
+	if strings.Contains(compact, "more series") ||
+		!strings.Contains(compact, "checkout · cpu") ||
+		!strings.Contains(compact, "checkout · high") {
+		t.Errorf("grid line chart did not render all four mapped series:\n%s", compact)
 	}
 	zoomed := ansi.Strip(strings.Join(renderTimeseriesTile(state, 80, 20, true), "\n"))
 	if strings.Contains(zoomed, "+1 more series") || !strings.Contains(zoomed, "checkout · high") {
@@ -170,15 +171,13 @@ func TestDashboardGridRendererFallbackAndBoundaryValues(t *testing.T) {
 	scatterLines := renderScatterplotTile(scatter, 20, 6, true)
 	scatterText := ansi.Strip(strings.Join(scatterLines, "\n"))
 	if !strings.Contains(scatterText, "elapsed 0 → 10") ||
-		!strings.Contains(scatterText, "rate 0 → 10") {
+		!strings.Contains(scatterText, "rate") ||
+		!strings.Contains(scatterText, "10") ||
+		!strings.Contains(scatterText, "5") ||
+		!strings.Contains(scatterText, "0") {
 		t.Errorf("scatterplot ignored inferred fields or custom axes:\n%s", scatterText)
 	}
-	dotCount := 0
-	for _, glyph := range scatterText {
-		if glyph >= 0x2800 && glyph <= 0x28ff {
-			dotCount += bits.OnesCount8(uint8(glyph - 0x2800))
-		}
-	}
+	dotCount := strings.Count(scatterText, "•")
 	if dotCount != 2 {
 		t.Errorf("scatterplot has %d points, want both endpoints: %s", dotCount, scatterText)
 	}

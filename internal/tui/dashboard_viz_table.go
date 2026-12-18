@@ -39,6 +39,7 @@ const (
 )
 
 var renderMarkdownForTile = renderGlamourMarkdown
+var dashboardMarkdownImagePreparer = replaceDashboardDataURIImages
 
 func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	original := st.entry.Tile.Content
@@ -46,8 +47,15 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	if raw == "" {
 		return []string{theme.Dim.Render("(empty markdown)")}
 	}
+	prepared := st.mdPreparedText
+	if !st.mdPreparedValid || st.mdPreparedRaw != original {
+		prepared = dashboardMarkdownImagePreparer(original)
+		st.mdPreparedRaw = original
+		st.mdPreparedText = prepared
+		st.mdPreparedValid = true
+	}
 	input, truncated := truncateDashboardMarkdown(
-		replaceDashboardDataURIImages(raw),
+		strings.TrimSpace(prepared),
 		dashboardMarkdownInputLimit(width, maxLines, zoomed),
 	)
 	cacheIndex := 0

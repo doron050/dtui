@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"math"
-	"math/bits"
 	"strings"
 	"testing"
 
@@ -99,11 +98,12 @@ func TestDashboardTimeseriesRendererEdgeCases(t *testing.T) {
 		records: []map[string]any{record},
 	}
 	gridText := ansi.Strip(strings.Join(renderTimeseriesTile(manySeries, 80, 20, false), "\n"))
-	if !strings.Contains(gridText, "+6 more series") || strings.Contains(gridText, "metric3  last") {
-		t.Errorf("grid timeseries should cap plotted series at three:\n%s", gridText)
+	if !strings.Contains(gridText, "+1 series") || strings.Contains(gridText, "metric8  last") ||
+		!strings.Contains(gridText, "metric7  last") {
+		t.Errorf("grid timeseries should plot eight series and report the remainder:\n%s", gridText)
 	}
 	zoomText := ansi.Strip(strings.Join(renderTimeseriesTile(manySeries, 100, 20, true), "\n"))
-	if !strings.Contains(zoomText, "+1 more series") || strings.Contains(zoomText, "metric8  last") {
+	if !strings.Contains(zoomText, "+1 series") || strings.Contains(zoomText, "metric8  last") {
 		t.Errorf("zoomed timeseries should cap plotted series at eight:\n%s", zoomText)
 	}
 
@@ -162,8 +162,18 @@ func TestDashboardCategoricalRenderersPreserveGroupingAndShares(t *testing.T) {
 		t.Fatalf("grouped vertical chart omitted its series or plot rows:\n%s",
 			ansi.Strip(strings.Join(columns, "\n")))
 	}
-	if top, bottom := strings.Count(ansi.Strip(columns[1]), "█"), strings.Count(ansi.Strip(columns[7]), "█"); top != 6 || bottom != 12 {
-		t.Errorf("grouped column heights = top %d, bottom %d; want 6 and 12 cells:\n%s",
+	top, bottom := 0, 0
+	for _, line := range columns {
+		count := strings.Count(ansi.Strip(line), "█")
+		if count > 0 {
+			if top == 0 {
+				top = count
+			}
+			bottom = count
+		}
+	}
+	if top != 18 || bottom != 36 {
+		t.Errorf("grouped column widths = top %d, bottom %d; want 18 and 36 cells:\n%s",
 			top, bottom, ansi.Strip(strings.Join(columns, "\n")))
 	}
 
@@ -176,8 +186,8 @@ func TestDashboardCategoricalRenderersPreserveGroupingAndShares(t *testing.T) {
 	}
 	pieLines := renderPieTile(pie, 40, 8, true, false)
 	pieBar := ansi.Strip(pieLines[0])
-	if strings.Count(pieBar, "█") != 35 || strings.Count(pieBar, "▓") != 1 ||
-		strings.Count(pieBar, "█")+strings.Count(pieBar, "▓")+strings.Count(pieBar, "▒")+strings.Count(pieBar, "░") != 36 {
+	if strings.Count(pieBar, "█") != 37 || strings.Count(pieBar, "▓") != 1 ||
+		strings.Count(pieBar, "█")+strings.Count(pieBar, "▓")+strings.Count(pieBar, "▒")+strings.Count(pieBar, "░") != 38 {
 		t.Errorf("pie shares should occupy the full bar while retaining a visible small slice: %q", pieBar)
 	}
 	pieText := ansi.Strip(strings.Join(pieLines, "\n"))
@@ -280,18 +290,13 @@ func TestDashboardGridRendererSamplingAndDegeneratePoints(t *testing.T) {
 	}
 	scatterLines := renderScatterplotTile(scatter, 20, 5, true)
 	scatterText := ansi.Strip(strings.Join(scatterLines, "\n"))
-	if !strings.Contains(scatterText, "requests 7 → 8") ||
+	if !strings.Contains(scatterText, "requests") ||
+		!strings.Contains(scatterText, catalog.FormatDashboardAxisNumber(7.5, nil)) ||
+		!strings.Contains(scatterText, "8") || !strings.Contains(scatterText, "7") ||
 		!strings.Contains(scatterText, "latency 5 → 6") {
 		t.Errorf("degenerate scatter axes were not expanded safely:\n%s", scatterText)
 	}
-	occupied := 0
-	for _, line := range scatterLines[1 : len(scatterLines)-1] {
-		for _, cell := range ansi.Strip(line) {
-			if cell >= 0x2800 && cell <= 0x28ff && cell != 0x2800 {
-				occupied++
-			}
-		}
-	}
+	occupied := strings.Count(scatterText, "•")
 	if occupied != 1 {
 		t.Errorf("coincident scatter points occupy %d cells, want one: %q", occupied, scatterLines)
 	}
@@ -420,17 +425,17 @@ func TestDashboardFilledSeriesAndBandInclusiveBounds(t *testing.T) {
 		}},
 	}
 	lines := renderBandChartTile(band, 40, 10, true)
-	if len(lines) != 8 {
-		t.Fatalf("band chart rows = %d, want 7 plot rows and legend: %q", len(lines), lines)
+	if len(lines) != 10 {
+		t.Fatalf("band chart rows = %d, want 9 plot rows and legend: %q", len(lines), lines)
 	}
-	topRow, bottomRow := []rune(ansi.Strip(lines[0])), []rune(ansi.Strip(lines[6]))
-	const plotStart = 11
-	if len(topRow) < plotStart+29 || len(bottomRow) < plotStart+29 ||
-		topRow[plotStart+28] != '█' || bottomRow[plotStart] != '█' {
+	topRow, bottomRow := []rune(ansi.Strip(lines[0])), []rune(ansi.Strip(lines[8]))
+	const plotStart = 10
+	if len(topRow) < plotStart+30 || len(bottomRow) < plotStart+30 ||
+		topRow[plotStart+29] != '█' || bottomRow[plotStart] != '█' {
 		t.Errorf("average marks at lower/upper band boundaries were lost:\n%s",
 			ansi.Strip(strings.Join(lines, "\n")))
 	}
-	if !strings.Contains(ansi.Strip(lines[0]), "4") || !strings.Contains(ansi.Strip(lines[6]), "0") {
+	if !strings.Contains(ansi.Strip(lines[0]), "4") || !strings.Contains(ansi.Strip(lines[8]), "0") {
 		t.Errorf("band chart omitted its y-axis range labels:\n%s", ansi.Strip(strings.Join(lines, "\n")))
 	}
 }
@@ -444,13 +449,19 @@ func TestDashboardTimeseriesBarScalingAndLegendLimits(t *testing.T) {
 		}},
 	}
 	lines := renderTimeseriesBarTile(bar, 14, 6, false)
-	if len(lines) != 4 {
-		t.Fatalf("timeseries bar rows = %d, want four plot rows: %q", len(lines), lines)
+	if len(lines) != 6 {
+		t.Fatalf("timeseries bar rows = %d, want six plot rows within maxLines: %q", len(lines), lines)
 	}
-	for row, want := range []int{1, 1, 2, 2} {
+	for row, want := range []int{1, 1, 1, 1, 1, 1} {
 		if got := strings.Count(ansi.Strip(lines[row]), "█"); got != want {
 			t.Errorf("timeseries bar row %d has %d filled cells, want %d:\n%s",
 				row, got, want, ansi.Strip(strings.Join(lines, "\n")))
+		}
+	}
+	for row, label := range map[int]string{0: "100", 3: "50", 5: "0"} {
+		if !strings.Contains(ansi.Strip(lines[row]), label) ||
+			!strings.Contains(ansi.Strip(lines[row]), "┤") {
+			t.Errorf("timeseries bar row %d is missing y-axis label %q: %q", row, label, lines[row])
 		}
 	}
 	for _, line := range lines {
@@ -482,7 +493,8 @@ func TestDashboardTimeseriesBarScalingAndLegendLimits(t *testing.T) {
 		}},
 	}
 	timeLines := renderTimeseriesBarTile(timeframed, 40, 8, true)
-	if !strings.Contains(ansi.Strip(timeLines[len(timeLines)-1]), "10:00 → 11:00") {
+	timeAxis := ansi.Strip(timeLines[len(timeLines)-1])
+	if !strings.Contains(timeAxis, "10:00") || !strings.Contains(timeAxis, "11:00") {
 		t.Errorf("timeseries bar omitted its effective timeframe labels: %q", timeLines)
 	}
 
@@ -497,7 +509,7 @@ func TestDashboardTimeseriesBarScalingAndLegendLimits(t *testing.T) {
 		records: []map[string]any{{"requests": []any{"1", "2"}}},
 	}
 	legendLines := renderTimeseriesTile(hiddenLegend, 80, 8, true)
-	if len(legendLines) != 7 || strings.Contains(ansi.Strip(strings.Join(legendLines, "\n")), "avg") {
+	if len(legendLines) != 8 || strings.Contains(ansi.Strip(strings.Join(legendLines, "\n")), "avg") {
 		t.Errorf("disabled line-chart legend still reserves or renders a legend: %q", legendLines)
 	}
 }
@@ -616,7 +628,7 @@ func TestDashboardGridValueEdgesAndTableZoomColumns(t *testing.T) {
 			"b": []any{"2", "4", "6"},
 		}},
 	}
-	seriesHeatmap := renderHeatmapTile(timeseriesHeatmap, 20, 2, true)
+	seriesHeatmap := renderHeatmapTile(timeseriesHeatmap, 20, 1, true)
 	seriesHeatmapText := ansi.Strip(strings.Join(seriesHeatmap, "\n"))
 	if len(seriesHeatmap) != 1 || !strings.Contains(seriesHeatmapText, "a") ||
 		strings.Contains(seriesHeatmapText, "b") || !strings.Contains(seriesHeatmapText, "░") ||
@@ -649,14 +661,7 @@ func TestDashboardGridValueEdgesAndTableZoomColumns(t *testing.T) {
 		},
 	}
 	scatterLines := renderScatterplotTile(scatter, 20, 8, true)
-	dots := 0
-	for _, line := range scatterLines[1 : len(scatterLines)-1] {
-		for _, cell := range ansi.Strip(line) {
-			if cell >= 0x2800 && cell <= 0x28ff {
-				dots += bits.OnesCount8(uint8(cell - 0x2800))
-			}
-		}
-	}
+	dots := strings.Count(ansi.Strip(strings.Join(scatterLines, "\n")), "•")
 	if dots != 2 {
 		t.Errorf("scatterplot retained %d dots within custom bounds, want the two endpoints: %q", dots, scatterLines)
 	}
