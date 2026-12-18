@@ -107,9 +107,11 @@ type dashboardView struct {
 	optChecked map[string]bool
 	textBuf    string
 
-	width  int
-	height int
-	seq    int
+	width              int
+	height             int
+	seq                int
+	documentGeneration uint64
+	markdownStyle      string
 }
 
 func newDashboardView(ds *dataSource, id, name string, rec map[string]any, tf catalog.Timeframe) *dashboardView {
@@ -224,6 +226,16 @@ func (v *dashboardView) Busy() bool {
 			return true
 		}
 	}
+	for _, st := range v.tiles {
+		if len(st.mdInFlight) > 0 {
+			return true
+		}
+		for _, job := range st.mdPending {
+			if job != nil {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -326,28 +338,46 @@ func (v *dashboardView) focusedTile() *tileRenderState {
 // --- Update ------------------------------------------------------------------
 
 func (v *dashboardView) Update(msg tea.Msg) tea.Cmd {
+	v.markdownStyle = glamourMarkdownStyle()
+	for _, st := range v.tiles {
+		st.markdownStyle = v.markdownStyle
+	}
 	if size, ok := msg.(bodySizeMsg); ok {
 		v.width, v.height = size.width, size.height
 	}
-	if v.suspended {
+	var cmd tea.Cmd
+	switch {
+	case v.suspended:
 		if _, ok := msg.(dataMsg); ok {
-			return nil
+			return v.finishUpdate(nil)
 		}
 		v.suspended = false
 		resume := v.resumeGeneration()
 		if _, ok := msg.(bodySizeMsg); ok {
-			return resume
+			return v.finishUpdate(resume)
 		}
-		return tea.Batch(resume, v.updateMessage(msg))
-	}
-	if v.generationCtx != nil && v.generationCtx.Err() != nil {
+		cmd = tea.Batch(resume, v.updateMessage(msg))
+	case v.generationCtx != nil && v.generationCtx.Err() != nil:
 		resume := v.resumeGeneration()
 		if _, ok := msg.(bodySizeMsg); ok {
-			return resume
+			return v.finishUpdate(resume)
 		}
-		return tea.Batch(resume, v.updateMessage(msg))
+		cmd = tea.Batch(resume, v.updateMessage(msg))
+	default:
+		cmd = v.updateMessage(msg)
 	}
-	return v.updateMessage(msg)
+	return v.finishUpdate(cmd)
+}
+
+func (v *dashboardView) finishUpdate(cmd tea.Cmd) tea.Cmd {
+	markdownJobs := v.drainMarkdownJobs()
+	if cmd == nil {
+		return markdownJobs
+	}
+	if markdownJobs == nil {
+		return cmd
+	}
+	return tea.Batch(cmd, markdownJobs)
 }
 
 func (v *dashboardView) updateMessage(msg tea.Msg) tea.Cmd {
@@ -356,6 +386,9 @@ func (v *dashboardView) updateMessage(msg tea.Msg) tea.Cmd {
 		return v.scheduleVisibleTiles(nil)
 	case dataMsg:
 		return v.handleData(m)
+	case markdownRenderMsg:
+		v.handleMarkdownRender(m)
+		return nil
 	case tea.KeyMsg:
 		return v.handleKey(m)
 	}
@@ -389,6 +422,7 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 			v.docErr = err
 			return nil
 		}
+		v.documentGeneration++
 		v.doc = doc
 		if !v.tfOverridden && doc.Settings.DefaultTimeframe != nil && doc.Settings.DefaultTimeframe.Enabled {
 			if parsed, ok := catalog.ParseDashboardTimeframe(

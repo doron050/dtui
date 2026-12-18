@@ -235,22 +235,27 @@ func TestDashboardLoadingTileElapsedTextUsesPinnedClock(t *testing.T) {
 	}
 }
 
-func TestDashboardMarkdownComplexityFallbackCoversLoadPath(t *testing.T) {
+func TestDashboardMarkdownAsyncFallbackCoversLoadPath(t *testing.T) {
 	content, err := json.Marshal(map[string]any{
 		"version": 22,
 		"tiles": map[string]any{
-			"1": map[string]any{
-				"type": "markdown", "title": "Synthetic nested markdown",
-				"content": strings.Repeat("> ", 128) + "x",
-			},
-			"2": map[string]any{
-				"type": "data", "title": "Synthetic data",
-				"query": "fetch logs | limit 1", "visualization": "table",
-			},
+			"1": map[string]any{"type": "markdown", "title": "Synthetic nested markdown",
+				"content": strings.Repeat("> ", 128) + "synthetic"},
+			"2": map[string]any{"type": "markdown", "title": "Synthetic data URI",
+				"content": "![synthetic](data:image/png;base64," + strings.Repeat("A", 200*1024) + ")"},
+			"3": map[string]any{"type": "markdown", "title": "Synthetic token",
+				"content": strings.Repeat("x", 200*1024)},
+			"4": map[string]any{"type": "markdown", "title": "Synthetic repeated quotes",
+				"content": strings.Repeat(strings.Repeat("> ", 8)+"synthetic block\n", 300)},
+			"5": map[string]any{"type": "markdown", "title": "Synthetic normal markdown",
+				"content": "A **synthetic-glamour-output-marker** with readable output."},
 		},
 		"layouts": map[string]any{
 			"1": map[string]any{"x": 0, "y": 0, "w": 24, "h": 4},
 			"2": map[string]any{"x": 0, "y": 4, "w": 24, "h": 4},
+			"3": map[string]any{"x": 0, "y": 8, "w": 24, "h": 4},
+			"4": map[string]any{"x": 0, "y": 12, "w": 24, "h": 4},
+			"5": map[string]any{"x": 0, "y": 16, "w": 24, "h": 4},
 		},
 	})
 	if err != nil {
@@ -258,7 +263,7 @@ func TestDashboardMarkdownComplexityFallbackCoversLoadPath(t *testing.T) {
 	}
 	v := newDashboardView(&dataSource{}, "dashboard-synthetic-complex-markdown", "Synthetic markdown", nil, catalog.DefaultTimeframe)
 	v.Update(bodySizeMsg{width: 80, height: 24})
-	v.beginGeneration()
+	v.loadDocument()
 	t.Cleanup(func() {
 		if v.generationCancel != nil {
 			v.generationCancel()
@@ -268,42 +273,43 @@ func TestDashboardMarkdownComplexityFallbackCoversLoadPath(t *testing.T) {
 		}
 	})
 
-	start := time.Now()
-	messageStart := time.Now()
-	v.Update(dataMsg{
+	generation := v.documentGeneration
+	cmd := v.Update(dataMsg{
 		owner: dashDocOwner{v: v},
 		seq:   v.seq,
 		records: []map[string]any{{
 			"name": "Synthetic markdown", "content": string(content),
 		}},
 	})
-	messageElapsed := time.Since(messageStart)
+	if v.documentGeneration <= generation {
+		t.Fatalf("document generation after parsing a document = %d, want greater than %d",
+			v.documentGeneration, generation)
+	}
+	gridPlaceholder := ansi.Strip(v.View(100, 60))
+	if count := strings.Count(gridPlaceholder, "rendering markdown…"); count != 5 {
+		t.Fatalf("grid shows %d asynchronous placeholders, want 5:\n%s", count, gridPlaceholder)
+	}
+	driveCmd(v, cmd)
+	driveCmd(v, v.Update(spinnerTickMsg{}))
 
-	viewStart := time.Now()
-	grid := ansi.Strip(v.View(80, 24))
-	viewElapsed := time.Since(viewStart)
-	if !strings.Contains(grid, "shown as plain text (markdown too complex)") {
-		t.Fatalf("grid view lacks the complexity fallback note:\n%s", grid)
+	grid := ansi.Strip(v.View(100, 60))
+	if count := strings.Count(grid, "shown as plain text (markdown too complex)"); count < 4 {
+		t.Fatalf("grid shows %d plain-text notes, want all four pathological tiles:\n%s", count, grid)
+	}
+	if !strings.Contains(grid, "synthetic-glamour-output-marker") {
+		t.Fatalf("normal tile did not show Glamour output:\n%s", grid)
 	}
 
-	v.focus, v.zoomed = 0, true
-	zoomStart := time.Now()
-	zoom := ansi.Strip(v.View(80, 24))
-	zoomElapsed := time.Since(zoomStart)
-	if !strings.Contains(zoom, "shown as plain text (markdown too complex)") {
-		t.Fatalf("zoom view lacks the complexity fallback note:\n%s", zoom)
-	}
-	total := time.Since(start)
-	t.Logf("complex markdown load path: message %s, grid View %s, zoom View %s, total %s",
-		messageElapsed, viewElapsed, zoomElapsed, total)
-	for name, elapsed := range map[string]time.Duration{
-		"document message": messageElapsed,
-		"grid View":        viewElapsed,
-		"zoom View":        zoomElapsed,
-		"total":            total,
-	} {
-		if elapsed > 2*time.Second {
-			t.Errorf("%s took %s, want under 2s", name, elapsed)
+	for index := 0; index < 4; index++ {
+		v.focus, v.zoomed = index, true
+		zoomPlaceholder := ansi.Strip(v.View(100, 60))
+		if !strings.Contains(zoomPlaceholder, "rendering markdown…") {
+			t.Fatalf("zoomed tile %d did not show the asynchronous placeholder:\n%s", index, zoomPlaceholder)
+		}
+		driveCmd(v, v.Update(spinnerTickMsg{}))
+		zoom := ansi.Strip(v.View(100, 60))
+		if !strings.Contains(zoom, "shown as plain text (markdown too complex)") {
+			t.Fatalf("zoomed pathological tile %d lacks the fallback note:\n%s", index, zoom)
 		}
 	}
 }

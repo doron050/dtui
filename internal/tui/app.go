@@ -554,10 +554,27 @@ func (a *app) dispatch(msg tea.Msg) tea.Cmd {
 		}
 		return tea.Batch(a.top().Refresh(), a.scheduleRefresh())
 
+	case markdownRenderMsg:
+		seen := map[viewModel]bool{}
+		var cmds []tea.Cmd
+		for _, view := range append(append([]viewModel{}, a.stack...), a.prev...) {
+			if seen[view] {
+				continue
+			}
+			seen[view] = true
+			dashboard, ok := view.(*dashboardView)
+			if ok && dashboard == msg.view {
+				if cmd := dashboard.Update(msg); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			}
+		}
+		return tea.Batch(cmds...)
+
 	case spinnerTickMsg:
 		if a.busy() {
 			theme.Tick()
-			return spinTick()
+			return tea.Batch(a.top().Update(msg), spinTick())
 		}
 		a.spinning = false
 		return nil

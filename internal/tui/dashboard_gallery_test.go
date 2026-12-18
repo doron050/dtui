@@ -278,6 +278,7 @@ func dashboardGalleryView(t *testing.T) *dashboardView {
 		v.focus = i
 		v.zoomed = true
 		driveCmd(v, v.scheduleVisibleTiles(nil))
+		driveCmd(v, v.Update(spinnerTickMsg{}))
 		v.zoomed = false
 	}
 	v.focus = 0

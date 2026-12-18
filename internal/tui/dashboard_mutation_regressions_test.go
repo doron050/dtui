@@ -372,13 +372,13 @@ func TestDashboardMarkdownCacheReformatsAtNewWidth(t *testing.T) {
 		},
 	}
 
-	renderMarkdownTile(st, 20, 10, false)
-	if !st.mdCaches[0].valid || st.mdCaches[0].key != (markdownRenderCacheKey{width: 20}) {
+	completeMarkdownTileForTest(t, st, 20, 10, false)
+	if !st.mdCaches[0].valid || st.mdCaches[0].key.width != 20 || st.mdCaches[0].key.zoomed {
 		t.Fatalf("initial markdown cache = %+v, want width 20", st.mdCaches[0])
 	}
 
-	renderMarkdownTile(st, 80, 10, false)
-	if !st.mdCaches[0].valid || st.mdCaches[0].key != (markdownRenderCacheKey{width: 80}) {
+	completeMarkdownTileForTest(t, st, 80, 10, false)
+	if !st.mdCaches[0].valid || st.mdCaches[0].key.width != 80 || st.mdCaches[0].key.zoomed {
 		t.Fatalf("markdown cache after resize = %+v, want width 80", st.mdCaches[0])
 	}
 }

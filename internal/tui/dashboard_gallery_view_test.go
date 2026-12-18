@@ -381,6 +381,11 @@ func TestDashboardZoomScrollReachesLastTableRowAndMarkdownParagraph(t *testing.T
 	}
 	v.tiles[0] = markdown
 	v.zoomScroll = 0
+	v.documentGeneration = 1
+	v.markdownStyle = glamourMarkdownStyle()
+	markdown.markdownStyle = v.markdownStyle
+	_ = v.renderZoomedTile(60, 8)
+	driveCmd(v, v.drainMarkdownJobs())
 	for range 40 {
 		v.handleKey(tea.KeyMsg{Type: tea.KeyPgDown})
 		v.renderZoomedTile(60, 8)

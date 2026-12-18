@@ -48,6 +48,10 @@ func assertDashboardGallerySnapshots(t *testing.T, prefix string, a *app) {
 	for _, size := range snapshotSizes {
 		_, cmd := a.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
 		driveGalleryAppCmd(a, cmd)
+		_ = screen(a)
+		if dashboard, ok := a.top().(*dashboardView); ok {
+			driveGalleryAppCmd(a, dashboard.Update(spinnerTickMsg{}))
+		}
 		assertSnapshot(t, fmt.Sprintf("%s-%dx%d", prefix, size.w, size.h), screen(a))
 	}
 }
@@ -79,7 +83,7 @@ func TestDashboardGallerySnapshots(t *testing.T) {
 		gallery.focus = i
 		gallery.zoomed = true
 		driveCmd(gallery, gallery.scheduleVisibleTiles(nil))
-		gallery.zoomed = false
+		driveCmd(gallery, gallery.Update(spinnerTickMsg{}))
 	}
 	gallery.focus = 0
 	gallery.scrollY = 0
@@ -95,6 +99,8 @@ func TestDashboardGallerySnapshots(t *testing.T) {
 		gallery.focus = i
 		gallery.zoomed = true
 		gallery.zoomScroll = 0
+		_ = gallery.View(100, 30)
+		driveCmd(gallery, gallery.Update(spinnerTickMsg{}))
 		assertSnapshot(t, "dashboard-tile-"+dashboardGallerySlugs[i]+"-zoom-100x30",
 			ansi.Strip(gallery.View(100, 30)))
 		gallery.zoomed = false
@@ -103,6 +109,8 @@ func TestDashboardGallerySnapshots(t *testing.T) {
 			layout.W = 24
 		}
 		cardW := max(1, layout.W*160/24)
+		_ = gallery.renderTileCard(i, cardW, false)
+		driveCmd(gallery, gallery.Update(spinnerTickMsg{}))
 		assertSnapshot(t, "dashboard-tile-"+dashboardGallerySlugs[i]+"-grid-160x50",
 			ansi.Strip(gallery.renderTileCard(i, cardW, false)))
 	}

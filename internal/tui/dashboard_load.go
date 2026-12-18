@@ -96,6 +96,10 @@ func (v *dashboardView) resumeGeneration() tea.Cmd {
 }
 
 func (v *dashboardView) loadDocument() tea.Cmd {
+	v.documentGeneration++
+	for _, st := range v.tiles {
+		st.mdPending = [2]*markdownRenderJob{}
+	}
 	v.beginGeneration()
 	v.docLoading = true
 	v.docErr = nil
@@ -203,7 +207,10 @@ func (v *dashboardView) buildTiles() {
 		idxs := make([]int, 0, len(row))
 		for _, entry := range row {
 			idx := len(v.tiles)
-			v.tiles = append(v.tiles, &tileRenderState{entry: entry})
+			v.tiles = append(v.tiles, &tileRenderState{
+				entry:         entry,
+				markdownStyle: v.markdownStyle,
+			})
 			idxs = append(idxs, idx)
 		}
 		v.rowIndices = append(v.rowIndices, idxs)

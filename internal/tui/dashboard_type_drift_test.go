@@ -120,6 +120,7 @@ func TestDashboardGalleryTypeDriftRendersWithoutPanicking(t *testing.T) {
 							v.zoomScroll = 0
 							driveCmd(v, v.scheduleVisibleTiles(nil))
 							_ = v.View(size.width, size.height)
+							driveCmd(v, v.Update(spinnerTickMsg{}))
 						}
 						v.zoomed = false
 						_ = v.View(size.width, size.height)
@@ -847,6 +848,7 @@ func captureDashboardDispatchUsingSource(
 		view.zoomed = true
 		view.focus = index
 		driveCmd(view, view.scheduleVisibleTiles(nil))
+		driveCmd(view, view.Update(spinnerTickMsg{}))
 	}
 	view.zoomed = false
 	requestsMu.Lock()

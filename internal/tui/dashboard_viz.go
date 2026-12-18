@@ -39,11 +39,33 @@ type tileRenderState struct {
 	timeframeBadge     string
 	timeframeStart     string
 	timeframeEnd       string
+	markdownStyle      string
+	mdRequested        [2]markdownRenderCacheKey
+	mdPending          [2]*markdownRenderJob
+	mdInFlight         map[markdownRenderCacheKey]struct{}
 }
 
 type markdownRenderCacheKey struct {
-	width  int
-	zoomed bool
+	width         int
+	zoomed        bool
+	input         string
+	style         string
+	originalBytes int
+	truncated     bool
+}
+
+type markdownRenderJob struct {
+	key markdownRenderCacheKey
+}
+
+type markdownRenderMsg struct {
+	view               *dashboardView
+	documentGeneration uint64
+	tileIndex          int
+	state              *tileRenderState
+	key                markdownRenderCacheKey
+	output             string
+	err                error
 }
 
 type markdownRenderCache struct {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Dynatrace/dtctl/pkg/output"
@@ -34,45 +35,133 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	if zoomed {
 		cacheIndex = 1
 	}
-	key := markdownRenderCacheKey{width: width, zoomed: zoomed}
-	cache := &st.mdCaches[cacheIndex]
-	if !cache.valid || cache.key != key {
-		rendered, err := renderGlamourMarkdown(input, width)
-		var notes []string
-		if err != nil {
-			rendered = wrap(catalog.SafeText(input), width)
-			if errors.Is(err, errMarkdownTooComplex) {
-				notes = append(notes, "shown as plain text (markdown too complex)")
-			}
-		} else {
-			rendered = strings.TrimSpace(rendered)
-		}
-		if zoomed && truncated {
-			notes = append(notes, fmt.Sprintf(
-				"markdown truncated (showing %d of %d KB); press o for the full tile",
-				markdownKilobytes(len(input)),
-				markdownKilobytes(len(original)),
-			))
-		}
-		lines := strings.Split(rendered, "\n")
-		if len(notes) > 0 {
-			noteLines := make([]string, 0, len(notes))
-			for _, note := range notes {
-				for _, line := range wrapLines(note, width) {
-					noteLines = append(noteLines, theme.Dim.Render(line))
-				}
-			}
-			lines = append(noteLines, lines...)
-		}
-		cache.key = key
-		cache.rendered = strings.Join(lines, "\n")
-		cache.valid = true
+	style := st.markdownStyle
+	if style == "" {
+		style = "light"
 	}
-	lines := strings.Split(cache.rendered, "\n")
+	key := markdownRenderCacheKey{
+		width:         width,
+		zoomed:        zoomed,
+		input:         input,
+		style:         style,
+		originalBytes: len(original),
+		truncated:     truncated,
+	}
+	st.mdRequested[cacheIndex] = key
+	cache := &st.mdCaches[cacheIndex]
+	if cache.valid && cache.key == key {
+		lines := strings.Split(cache.rendered, "\n")
+		if zoomed {
+			return lines
+		}
+		return clampLinesWithMore(lines, maxLines)
+	}
+
+	if pending := st.mdPending[cacheIndex]; pending != nil && pending.key != key {
+		st.mdPending[cacheIndex] = nil
+	}
+	if _, running := st.mdInFlight[key]; !running && st.mdPending[cacheIndex] == nil {
+		st.mdPending[cacheIndex] = &markdownRenderJob{key: key}
+	}
+	lines := []string{theme.Dim.Render("rendering markdown…")}
 	if zoomed {
 		return lines
 	}
 	return clampLinesWithMore(lines, maxLines)
+}
+
+func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
+	var cmds []tea.Cmd
+	for tileIndex, st := range v.tiles {
+		for cacheIndex, pending := range st.mdPending {
+			if pending == nil {
+				continue
+			}
+			st.mdPending[cacheIndex] = nil
+			key := pending.key
+			if key.zoomed != v.zoomed || (key.zoomed && tileIndex != v.focus) ||
+				st.mdRequested[cacheIndex] != key {
+				continue
+			}
+			if _, running := st.mdInFlight[key]; running {
+				continue
+			}
+			if st.mdInFlight == nil {
+				st.mdInFlight = make(map[markdownRenderCacheKey]struct{})
+			}
+			st.mdInFlight[key] = struct{}{}
+			state := st
+			generation := v.documentGeneration
+			index := tileIndex
+			view := v
+			cmds = append(cmds, func() tea.Msg {
+				output, err := renderGlamourMarkdown(key.input, key.width, key.style)
+				return markdownRenderMsg{
+					view:               view,
+					documentGeneration: generation,
+					tileIndex:          index,
+					state:              state,
+					key:                key,
+					output:             output,
+					err:                err,
+				}
+			})
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+func (v *dashboardView) handleMarkdownRender(msg markdownRenderMsg) {
+	if msg.state != nil {
+		delete(msg.state.mdInFlight, msg.key)
+	}
+	if msg.view != v || msg.documentGeneration != v.documentGeneration ||
+		msg.tileIndex < 0 || msg.tileIndex >= len(v.tiles) {
+		return
+	}
+	st := v.tiles[msg.tileIndex]
+	if st != msg.state {
+		return
+	}
+	cacheIndex := 0
+	if msg.key.zoomed {
+		cacheIndex = 1
+	}
+	if msg.key.zoomed != v.zoomed || (msg.key.zoomed && v.focus != msg.tileIndex) ||
+		st.mdRequested[cacheIndex] != msg.key {
+		return
+	}
+
+	rendered := strings.TrimSpace(msg.output)
+	var notes []string
+	if msg.err != nil {
+		rendered = wrap(catalog.SafeText(msg.key.input), msg.key.width)
+		if errors.Is(msg.err, errMarkdownTooComplex) {
+			notes = append(notes, "shown as plain text (markdown too complex)")
+		}
+	}
+	if msg.key.zoomed && msg.key.truncated {
+		notes = append(notes, fmt.Sprintf(
+			"markdown truncated (showing %d of %d KB); press o for the full tile",
+			markdownKilobytes(len(msg.key.input)),
+			markdownKilobytes(msg.key.originalBytes),
+		))
+	}
+	lines := strings.Split(rendered, "\n")
+	if len(notes) > 0 {
+		noteLines := make([]string, 0, len(notes))
+		for _, note := range notes {
+			for _, line := range wrapLines(note, msg.key.width) {
+				noteLines = append(noteLines, theme.Dim.Render(line))
+			}
+		}
+		lines = append(noteLines, lines...)
+	}
+	cache := &st.mdCaches[cacheIndex]
+	cache.key = msg.key
+	cache.rendered = strings.Join(lines, "\n")
+	cache.valid = true
+	v.invalidateTileRangeCache()
 }
 
 func dashboardMarkdownInputLimit(width, maxLines int, zoomed bool) int {

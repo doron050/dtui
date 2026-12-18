@@ -2,27 +2,28 @@ package tui
 
 import (
 	"errors"
-	"strings"
 	"unicode"
 
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
 )
 
 const (
 	maxMarkdownTokenRunes = 256
 	maxMarkdownNesting    = 8
+	maxMarkdownCost       = 32 * 1024
 )
 
 var errMarkdownTooComplex = errors.New("markdown too complex to render")
 
-func renderGlamourMarkdown(text string, width int) (string, error) {
-	if markdownTooComplex(text) {
+func renderGlamourMarkdown(source string, width int, style string) (string, error) {
+	if markdownTooComplex(source) {
 		return "", errMarkdownTooComplex
-	}
-	style := "light"
-	if lipgloss.HasDarkBackground() {
-		style = "dark"
 	}
 	renderer, err := glamour.NewTermRenderer(
 		glamour.WithStandardStyle(style),
@@ -31,7 +32,7 @@ func renderGlamourMarkdown(text string, width int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return renderer.Render(text)
+	return renderer.Render(source)
 }
 
 func markdownTooComplex(text string) bool {
@@ -46,72 +47,90 @@ func markdownTooComplex(text string) bool {
 			return true
 		}
 	}
-	inFence := false
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			inFence = !inFence
-			continue
-		}
-		if !inFence && markdownContainerDepth(line) > maxMarkdownNesting {
-			return true
-		}
-	}
-	return false
+	metrics := markdownASTMetrics(text)
+	return metrics.maxDepth > maxMarkdownNesting || metrics.cost > maxMarkdownCost
 }
 
-func markdownContainerDepth(line string) int {
-	position, indentation := 0, 0
-	for position < len(line) {
-		switch line[position] {
-		case ' ':
-			indentation++
-			position++
-		case '\t':
-			indentation += 4
-			position++
-		default:
-			goto containers
-		}
-	}
+type markdownCostMetrics struct {
+	maxDepth int
+	cost     int
+}
 
-containers:
-	depth := indentation / 2
-	for {
-		for position < len(line) && (line[position] == ' ' || line[position] == '\t') {
-			position++
+func markdownASTMetrics(source string) markdownCostMetrics {
+	document := goldmark.New(
+		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+	).Parser().Parse(text.NewReader([]byte(source)))
+	var metrics markdownCostMetrics
+	depth := 0
+	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		_, blockquote := node.(*ast.Blockquote)
+		_, listItem := node.(*ast.ListItem)
+		container := blockquote || listItem
+		if !entering {
+			if container {
+				depth--
+			}
+			return ast.WalkContinue, nil
 		}
-		if position >= len(line) {
-			return depth
+
+		if depth > metrics.maxDepth {
+			metrics.maxDepth = depth
 		}
-		switch line[position] {
-		case '>':
-			depth++
-			position++
-			if position < len(line) && line[position] == ' ' {
-				position++
-			}
-		case '-', '*', '+':
-			if position+1 >= len(line) || (line[position+1] != ' ' && line[position+1] != '\t') {
-				return depth
-			}
-			depth++
-			position++
-		default:
-			if line[position] < '0' || line[position] > '9' {
-				return depth
-			}
-			digitsStart := position
-			for position < len(line) && line[position] >= '0' && line[position] <= '9' {
-				position++
-			}
-			if position-digitsStart > 9 || position+1 >= len(line) ||
-				(line[position] != '.' && line[position] != ')') ||
-				(line[position+1] != ' ' && line[position+1] != '\t') {
-				return depth
-			}
-			depth++
-			position++
+		if depth > maxMarkdownNesting {
+			metrics.maxDepth = depth
+			return ast.WalkStop, nil
 		}
+		if node.Type() == ast.TypeBlock && node.Lines().Len() > 0 {
+			segmentBytes := 0
+			for i := range node.Lines().Len() {
+				segment := node.Lines().At(i)
+				segmentBytes += segment.Len()
+			}
+			if addMarkdownCost(&metrics, segmentBytes, depth) {
+				return ast.WalkStop, nil
+			}
+		}
+		if container {
+			if depth+1 > maxMarkdownNesting {
+				metrics.maxDepth = depth + 1
+				return ast.WalkStop, nil
+			}
+			if addMarkdownCost(&metrics, 16, depth) {
+				return ast.WalkStop, nil
+			}
+			depth++
+			if depth > metrics.maxDepth {
+				metrics.maxDepth = depth
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return metrics
+}
+
+func addMarkdownCost(metrics *markdownCostMetrics, units, depth int) bool {
+	if units == 0 {
+		return false
 	}
+	remaining := maxMarkdownCost - metrics.cost
+	weight := depth + 1
+	if weight > remaining/weight {
+		metrics.cost = maxMarkdownCost + 1
+		return true
+	}
+	weightSquared := weight * weight
+	if units > remaining/weightSquared {
+		metrics.cost = maxMarkdownCost + 1
+		return true
+	}
+	metrics.cost += units * weightSquared
+	return metrics.cost > maxMarkdownCost
+}
+
+func glamourMarkdownStyle() string {
+	if lipgloss.HasDarkBackground() {
+		return "dark"
+	}
+	return "light"
 }
