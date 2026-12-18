@@ -316,6 +316,8 @@ func TestDashboardLoadsOnlyVisibleTilesAndLookahead(t *testing.T) {
 }
 
 func TestDashboardDispatchDropsTilesPushedPastLookahead(t *testing.T) {
+	queuedIndex := maxConcurrentDashboardQueries
+	queuedID := fmt.Sprintf("tile-%02d", queuedIndex+1)
 	var queries []string
 	v := newDashboardView(&dataSource{
 		runFn: func(dql string) ([]map[string]any, error) {
@@ -323,18 +325,18 @@ func TestDashboardDispatchDropsTilesPushedPastLookahead(t *testing.T) {
 			return []map[string]any{{"count": "1"}}, nil
 		},
 	}, "dashboard-synthetic-lookahead-growth", "Lookahead growth", nil, catalog.DefaultTimeframe)
-	v.doc = syntheticDashboardDoc(t, 6)
+	v.doc = syntheticDashboardDoc(t, maxConcurrentDashboardQueries+1)
 	table := v.doc.Tiles["1"]
 	table.Visualization = "table"
 	v.doc.Tiles["1"] = table
 	v.buildTiles()
 	v.initVariables()
-	v.Update(bodySizeMsg{width: 80, height: 13})
+	v.Update(bodySizeMsg{width: 80, height: 24})
 	v.beginGeneration()
 
 	_ = v.startTileQueries()
-	if !v.tiles[5].queued {
-		t.Fatalf("tile 5 was not queued in the initial viewport/lookahead: %+v", v.tiles[5])
+	if !v.tiles[queuedIndex].queued {
+		t.Fatalf("tile %s was not queued in the initial viewport/lookahead: %+v", queuedID, v.tiles[queuedIndex])
 	}
 	if v.inFlight != maxConcurrentDashboardQueries {
 		t.Fatalf("initial in-flight queries = %d, want %d", v.inFlight, maxConcurrentDashboardQueries)
@@ -349,16 +351,16 @@ func TestDashboardDispatchDropsTilesPushedPastLookahead(t *testing.T) {
 		seq:     v.seq,
 		records: rows,
 	})
-	if v.tiles[5].loading {
-		t.Fatal("tile 5 started after the table result pushed it out of lookahead")
+	if v.tiles[queuedIndex].loading {
+		t.Fatalf("tile %s started after the table result pushed it out of lookahead", queuedID)
 	}
-	if v.tiles[5].queued {
-		t.Fatal("tile 5 remained queued after leaving lookahead")
+	if v.tiles[queuedIndex].queued {
+		t.Fatalf("tile %s remained queued after leaving lookahead", queuedID)
 	}
 	driveCmd(v, cmd)
 	for _, query := range queries {
-		if strings.Contains(query, `tile == "tile-06"`) {
-			t.Fatalf("tile 5 query started after it left lookahead: %q", query)
+		if strings.Contains(query, fmt.Sprintf("tile == %q", queuedID)) {
+			t.Fatalf("tile %s query started after it left lookahead: %q", queuedID, query)
 		}
 	}
 }
@@ -1036,7 +1038,7 @@ func dashboardQueryBudgetDoc(queryVarCount int) *catalog.DashboardDoc {
 	}
 }
 
-func TestDashboardVariableQueryBudgetSharesFiveSlotsAndFallsBackAfterTen(t *testing.T) {
+func TestDashboardVariableQueryBudgetSharesTenSlotsAndFallsBackAfterTen(t *testing.T) {
 	var variableQueries int
 	v := newDashboardView(&dataSource{
 		runFn: func(dql string) ([]map[string]any, error) {
@@ -1062,8 +1064,9 @@ func TestDashboardVariableQueryBudgetSharesFiveSlotsAndFallsBackAfterTen(t *test
 	if !ok {
 		t.Fatalf("initial dashboard command = %T, want a query batch", msg)
 	}
-	if len(batch) > 5 || v.inFlight > 5 {
-		t.Fatalf("initial work scheduled %d commands and %d in flight, want at most 5", len(batch), v.inFlight)
+	if len(batch) > maxConcurrentDashboardQueries || v.inFlight > maxConcurrentDashboardQueries {
+		t.Fatalf("initial work scheduled %d commands and %d in flight, want at most %d",
+			len(batch), v.inFlight, maxConcurrentDashboardQueries)
 	}
 
 	maxInFlight := v.inFlight
@@ -1075,13 +1078,13 @@ func TestDashboardVariableQueryBudgetSharesFiveSlotsAndFallsBackAfterTen(t *test
 		if v.inFlight > maxInFlight {
 			maxInFlight = v.inFlight
 		}
-		if v.inFlight > 5 {
-			t.Fatalf("dashboard has %d queries in flight, limit is 5", v.inFlight)
+		if v.inFlight > maxConcurrentDashboardQueries {
+			t.Fatalf("dashboard has %d queries in flight, limit is %d", v.inFlight, maxConcurrentDashboardQueries)
 		}
 		result := cmd()
 		if batch, ok := result.(tea.BatchMsg); ok {
-			if len(batch) > 5 {
-				t.Fatalf("query batch has %d commands, limit is 5", len(batch))
+			if len(batch) > maxConcurrentDashboardQueries {
+				t.Fatalf("query batch has %d commands, limit is %d", len(batch), maxConcurrentDashboardQueries)
 			}
 			for _, sub := range batch {
 				run(sub)
@@ -1094,8 +1097,9 @@ func TestDashboardVariableQueryBudgetSharesFiveSlotsAndFallsBackAfterTen(t *test
 		run(sub)
 	}
 
-	if maxInFlight > 5 || v.inFlight != 0 {
-		t.Fatalf("maximum in-flight = %d, final = %d; want <= 5 and 0", maxInFlight, v.inFlight)
+	if maxInFlight > maxConcurrentDashboardQueries || v.inFlight != 0 {
+		t.Fatalf("maximum in-flight = %d, final = %d; want <= %d and 0",
+			maxInFlight, v.inFlight, maxConcurrentDashboardQueries)
 	}
 	if got := strings.Count(ansi.Strip(v.renderVarsBar(1000)), "budget; default"); got != 2 {
 		t.Fatalf("variable bar has %d budget notices, want 2: %q", got, ansi.Strip(v.renderVarsBar(1000)))
@@ -1105,13 +1109,14 @@ func TestDashboardVariableQueryBudgetSharesFiveSlotsAndFallsBackAfterTen(t *test
 	}
 }
 
-func TestDashboardVariableAndTileQueriesShareFiveSlots(t *testing.T) {
+func TestDashboardVariableAndTileQueriesShareTenSlots(t *testing.T) {
 	v := newDashboardView(&dataSource{
 		runFn: func(string) ([]map[string]any, error) {
 			return []map[string]any{{"option": "choice"}, {"count": "1"}}, nil
 		},
 	}, "dashboard-synthetic-mixed-budget", "Synthetic mixed budget", nil, catalog.DefaultTimeframe)
-	v.doc = dashboardQueryBudgetDoc(4)
+	wantVariables := maxConcurrentDashboardQueries - 1
+	v.doc = dashboardQueryBudgetDoc(wantVariables)
 	v.buildTiles()
 	v.initVariables()
 	v.Update(bodySizeMsg{width: 120, height: 36})
@@ -1126,8 +1131,9 @@ func TestDashboardVariableAndTileQueriesShareFiveSlots(t *testing.T) {
 	if !ok {
 		t.Fatalf("initial dashboard command = %T, want a mixed query batch", msg)
 	}
-	if len(batch) != 5 || v.inFlight != 5 {
-		t.Fatalf("mixed work scheduled %d commands and %d in flight, want 5 of each", len(batch), v.inFlight)
+	if len(batch) != maxConcurrentDashboardQueries || v.inFlight != maxConcurrentDashboardQueries {
+		t.Fatalf("mixed work scheduled %d commands and %d in flight, want %d of each",
+			len(batch), v.inFlight, maxConcurrentDashboardQueries)
 	}
 	var variables, tiles int
 	for _, sub := range batch {
@@ -1142,8 +1148,8 @@ func TestDashboardVariableAndTileQueriesShareFiveSlots(t *testing.T) {
 			tiles++
 		}
 	}
-	if variables != 4 || tiles != 1 {
-		t.Fatalf("mixed query batch has %d variable and %d tile queries, want 4 and 1", variables, tiles)
+	if variables != wantVariables || tiles != 1 {
+		t.Fatalf("mixed query batch has %d variable and %d tile queries, want %d and 1", variables, tiles, wantVariables)
 	}
 }
 

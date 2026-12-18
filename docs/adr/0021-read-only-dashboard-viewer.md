@@ -67,7 +67,9 @@ documents. Their enforced budget is:
   budget use their defaults and show a visible notice.
 - Tile queries run only for tiles intersecting the viewport plus one screen of
   lookahead.
-- At most five dashboard queries are in flight, shared by variables and tiles.
+- At most ten dashboard queries are in flight, shared by variables and tiles.
+  Tiles released together after a variable chain would otherwise load in many
+  serial rounds.
 - A new generation cancels the previous generation.
 - Refresh and auto-refresh re-query only loaded, in-range tiles and unresolved
   variables.

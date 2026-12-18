@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	maxConcurrentDashboardQueries   = 5
+	maxConcurrentDashboardQueries   = 10
 	maxVariableQueriesPerGeneration = 10
 )
 
