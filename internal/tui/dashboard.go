@@ -342,6 +342,14 @@ func (v *dashboardView) Update(msg tea.Msg) tea.Cmd {
 	for _, st := range v.tiles {
 		st.markdownStyle = v.markdownStyle
 	}
+	if result, ok := msg.(markdownRenderMsg); ok {
+		if v.suspended || (v.generationCtx != nil && v.generationCtx.Err() != nil) {
+			v.handleMarkdownRender(result)
+			return nil
+		}
+		v.handleMarkdownRender(result)
+		return v.finishUpdate(nil)
+	}
 	if size, ok := msg.(bodySizeMsg); ok {
 		v.width, v.height = size.width, size.height
 	}

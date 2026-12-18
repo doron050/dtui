@@ -529,6 +529,91 @@ func TestDashboardMarkdownDefaultsToLightStyle(t *testing.T) {
 	}
 }
 
+func TestDashboardMarkdownResultDoesNotResumeInactiveGeneration(t *testing.T) {
+	for _, state := range []string{"suspended", "cancelled"} {
+		t.Run(state, func(t *testing.T) {
+			var calls []string
+			ds := &dataSource{runFn: func(query string) ([]map[string]any, error) {
+				calls = append(calls, query)
+				return []map[string]any{{"option": "synthetic"}}, nil
+			}}
+			doc := syntheticDashboardDoc(t, 2)
+			markdown := doc.Tiles["1"]
+			markdown.Type = "markdown"
+			markdown.Content = "Synthetic markdown queued before suspension."
+			doc.Tiles["1"] = markdown
+			doc.Variables = []catalog.DashboardVariable{{
+				Key:   "SyntheticOptions",
+				Type:  "query",
+				Input: "fetch spans | fields option",
+			}}
+
+			v := newDashboardView(ds, "dashboard-synthetic-inactive-markdown", "Synthetic", nil, catalog.DefaultTimeframe)
+			v.doc = doc
+			v.markdownStyle = glamourMarkdownStyle()
+			v.documentGeneration = 1
+			v.buildTiles()
+			v.initVariables()
+			v.beginGeneration()
+			t.Cleanup(func() {
+				if v.generationCancel != nil {
+					v.generationCancel()
+				}
+				if v.viewCancel != nil {
+					v.viewCancel()
+				}
+			})
+
+			v.View(80, 24)
+			renderCmd := v.Update(spinnerTickMsg{})
+			result := markdownResultForTest(t, renderCmd)
+			if len(v.tiles[0].mdInFlight) != 1 {
+				t.Fatalf("markdown render was not in flight before navigation: %+v", v.tiles[0].mdInFlight)
+			}
+			renderMarkdownTile(v.tiles[0], 60, 6, false)
+			pendingRender := v.tiles[0].mdPending[0]
+			if pendingRender == nil {
+				t.Fatal("width change did not queue a second markdown render")
+			}
+
+			generationCtx := v.generationCtx
+			if state == "suspended" {
+				v.Suspend()
+			} else {
+				v.generationCancel()
+			}
+
+			a := &app{ds: ds, stack: []viewModel{v}}
+			cmd := a.dispatch(result)
+			if cmd != nil {
+				driveGalleryAppCmd(a, cmd)
+			}
+			if cmd != nil {
+				t.Error("inactive dashboard returned a command")
+			}
+			if len(calls) != 0 {
+				t.Errorf("inactive dashboard executed %d background queries: %v", len(calls), calls)
+			}
+			if len(v.tiles[0].mdInFlight) != 0 {
+				t.Errorf("markdown in-flight bookkeeping was not cleared: %+v", v.tiles[0].mdInFlight)
+			}
+			if v.tiles[0].mdPending[0] != pendingRender {
+				t.Error("inactive dashboard drained a pending markdown render")
+			}
+
+			if state == "suspended" {
+				if !v.suspended {
+					t.Error("markdown result resumed the suspended dashboard")
+				}
+			} else {
+				if v.suspended || v.generationCtx != generationCtx || generationCtx.Err() == nil {
+					t.Error("markdown result resumed the cancelled dashboard generation")
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardMarkdownDoesNotQueueDuplicateConcurrentJobs(t *testing.T) {
 	st := &tileRenderState{entry: catalog.DashboardTileEntry{
 		ID: "synthetic-markdown",
