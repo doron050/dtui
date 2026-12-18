@@ -293,14 +293,17 @@ func TestDashboardMarkdownAsyncFallbackCoversLoadPath(t *testing.T) {
 	driveCmd(v, v.Update(spinnerTickMsg{}))
 
 	grid := ansi.Strip(v.View(100, 60))
-	if count := strings.Count(grid, "shown as plain text (markdown too complex)"); count < 4 {
-		t.Fatalf("grid shows %d plain-text notes, want all four pathological tiles:\n%s", count, grid)
+	if count := strings.Count(grid, "shown as plain text (markdown too complex)"); count != 3 {
+		t.Fatalf("grid shows %d plain-text notes, want three pathological tiles:\n%s", count, grid)
+	}
+	if !strings.Contains(grid, "[image: synthetic]") {
+		t.Fatalf("data URI markdown image did not show its visible placeholder:\n%s", grid)
 	}
 	if !strings.Contains(grid, "synthetic-glamour-output-marker") {
 		t.Fatalf("normal tile did not show Glamour output:\n%s", grid)
 	}
 
-	for index := 0; index < 4; index++ {
+	for _, index := range []int{0, 2, 3} {
 		v.focus, v.zoomed = index, true
 		zoomPlaceholder := ansi.Strip(v.View(100, 60))
 		if !strings.Contains(zoomPlaceholder, "rendering markdown…") {

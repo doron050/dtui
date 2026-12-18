@@ -159,10 +159,6 @@ func TestDashboardMarkdownPathologicalInputsShowPlainTextFallback(t *testing.T) 
 		name string
 		raw  string
 	}{
-		{
-			name: "data URI image",
-			raw:  "![synthetic](data:image/png;base64," + strings.Repeat("A", 200*1024) + ")",
-		},
 		{name: "single no-space token", raw: strings.Repeat("x", 200*1024)},
 	}
 	for _, tt := range tests {
@@ -331,6 +327,92 @@ func TestDashboardMarkdownZoomTruncationNotice(t *testing.T) {
 	if len(lines) == 0 || !strings.HasPrefix(lines[0], "markdown truncated (showing ") ||
 		!strings.Contains(lines[0], "press o for the full tile") {
 		t.Fatalf("zoomed markdown is missing the truncation note (rendered %d characters)", len(rendered))
+	}
+}
+
+func TestDashboardDataURIImagesUseVisiblePlaceholders(t *testing.T) {
+	raw := "# Synthetic report\n\n![Image](data:image/png;base64," + strings.Repeat("A", 200*1024) + ")"
+	st := &tileRenderState{entry: catalog.DashboardTileEntry{
+		ID: "synthetic-markdown-image",
+		Tile: catalog.DashboardTile{
+			Type: "markdown", Content: raw,
+		},
+	}}
+
+	rendered := ansi.Strip(strings.Join(completeMarkdownTileForTest(t, st, 80, 6, true), "\n"))
+	if !strings.Contains(rendered, "[image: Image]") {
+		t.Fatalf("rendered Markdown does not show the image placeholder:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "shown as plain text") {
+		t.Fatalf("data-URI image caused the tile to fall back to plain text:\n%s", rendered)
+	}
+	if st.mdCaches[1].key.truncated || strings.Contains(st.mdCaches[1].key.input, "base64") {
+		t.Fatalf("data-URI image was not replaced before truncation and caching: %+v", st.mdCaches[1].key)
+	}
+
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty alt", raw: "![ ](data:image/png;base64,abc)", want: "[image]"},
+		{
+			name: "http image unchanged",
+			raw:  "![Image](https://example.invalid/image.png)",
+			want: "![Image](https://example.invalid/image.png)",
+		},
+		{
+			name: "data URI link unchanged",
+			raw:  "[Image](data:image/png;base64,abc)",
+			want: "[Image](data:image/png;base64,abc)",
+		},
+		{
+			name: "data URI syntax inside fenced code is also replaced",
+			raw:  "```\n![Image](data:image/png;base64,abc)\n```",
+			want: "```\n[image: Image]\n```",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := replaceDashboardDataURIImages(tt.raw); got != tt.want {
+				t.Fatalf("replaceDashboardDataURIImages() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	escaped := replaceDashboardDataURIImages(
+		"![A \\[bold\\] *name* _value_ `code` \\\\path](data:image/png;base64,abc)",
+	)
+	for _, token := range []string{`\[`, `\]`, `\*`, `\_`, "\\`", `\\`} {
+		if !strings.Contains(escaped, token) {
+			t.Errorf("escaped image alt %q does not protect %q", escaped, token)
+		}
+	}
+}
+
+func TestDashboardMarkdownTextAfterLargeDataURIImageSurvivesTruncation(t *testing.T) {
+	const marker = "synthetic text immediately after image"
+	raw := "# Synthetic report\n\n![Image](data:image/png;base64," +
+		strings.Repeat("A", 200*1024) + ")\n\n" + marker + "\n\n" +
+		strings.Repeat("ordinary paragraph words remain within the zoom budget\n\n", 400)
+	st := &tileRenderState{entry: catalog.DashboardTileEntry{
+		ID: "synthetic-markdown-truncated-image",
+		Tile: catalog.DashboardTile{
+			Type: "markdown", Content: raw,
+		},
+	}}
+
+	rendered := ansi.Strip(strings.Join(completeMarkdownTileForTest(t, st, 80, 6, true), "\n"))
+	key := st.mdCaches[1].key
+	if !key.truncated {
+		t.Fatal("prepared input was not truncated")
+	}
+	if strings.Contains(key.input, "base64") || !strings.Contains(key.input, marker) ||
+		!strings.Contains(rendered, marker) {
+		t.Fatalf("large image consumed the budget before following text: key=%+v\n%s", key, rendered)
+	}
+	wantNotice := fmt.Sprintf("showing %d of %d KB", markdownKilobytes(len(key.input)), markdownKilobytes(len(raw)))
+	if !strings.Contains(rendered, wantNotice) {
+		t.Fatalf("truncation notice %q does not report prepared/original sizes:\n%s", wantNotice, rendered)
 	}
 }
 

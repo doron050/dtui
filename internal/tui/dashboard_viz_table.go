@@ -19,6 +19,19 @@ import (
 // mdLinkRe strips Markdown links `[label](url)` -> `label` in table cells.
 var mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 
+var dashboardDataURIImageRe = regexp.MustCompile(
+	`(?i)!\[((\\.|[^\]])*)\]\(\s*<?data:[^)\s>]*>?(\s+"[^"]*")?\s*\)`,
+)
+
+var dashboardImageAltEscaper = strings.NewReplacer(
+	"\\", "\\\\",
+	"[", "\\[",
+	"]", "\\]",
+	"*", "\\*",
+	"_", "\\_",
+	"`", "\\`",
+)
+
 const (
 	minGridMarkdownBytes         = 4096
 	maxZoomMarkdownBytes         = 16 * 1024
@@ -33,7 +46,10 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	if raw == "" {
 		return []string{theme.Dim.Render("(empty markdown)")}
 	}
-	input, truncated := truncateDashboardMarkdown(raw, dashboardMarkdownInputLimit(width, maxLines, zoomed))
+	input, truncated := truncateDashboardMarkdown(
+		replaceDashboardDataURIImages(raw),
+		dashboardMarkdownInputLimit(width, maxLines, zoomed),
+	)
 	cacheIndex := 0
 	if zoomed {
 		cacheIndex = 1
@@ -71,6 +87,18 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 		return lines
 	}
 	return clampLinesWithMore(lines, maxLines)
+}
+
+func replaceDashboardDataURIImages(markdown string) string {
+	return dashboardDataURIImageRe.ReplaceAllStringFunc(markdown, func(image string) string {
+		match := dashboardDataURIImageRe.FindStringSubmatch(image)
+		alt := strings.Join(strings.Fields(catalog.SafeText(match[1])), " ")
+		if alt == "" {
+			return "[image]"
+		}
+		alt = dashboardImageAltEscaper.Replace(alt)
+		return "[image: " + alt + "]"
+	})
 }
 
 func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
