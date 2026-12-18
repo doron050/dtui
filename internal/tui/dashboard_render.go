@@ -186,7 +186,7 @@ func (v *dashboardView) renderSchemaNotice(width int) string {
 		return ""
 	}
 	message := fmt.Sprintf(
-		"⚠ Dashboard document version %d is outside the supported versions %d–%d; parsed best-effort",
+		" ⚠ Dashboard document version %d is outside the supported versions %d–%d; parsed best-effort",
 		v.doc.Version,
 		catalog.DashboardDocMinimumSupportedVersion,
 		catalog.DashboardDocSupportedVersion,
