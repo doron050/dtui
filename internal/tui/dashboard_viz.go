@@ -43,6 +43,9 @@ type tileRenderState struct {
 	mdRequested        [2]markdownRenderCacheKey
 	mdPending          [2]*markdownRenderJob
 	mdInFlight         map[markdownRenderCacheKey]struct{}
+	mdPreparedRaw      string
+	mdPreparedText     string
+	mdPreparedValid    bool
 }
 
 type markdownRenderCacheKey struct {
@@ -103,24 +106,21 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 	case "markdown":
 		return fitDashboardLines(renderMarkdownTile(st, width, maxLines, zoomed), width, maxLines)
 	case "code":
-		return fitDashboardLines([]string{
-			theme.Dim.Render("code tile (JavaScript not executed in read-only TUI)"),
-			theme.Dim.Render("press 'o' to open this dashboard in the browser"),
-		}, width, maxLines)
+		lines := wrapDashboardNotice("code tile (JavaScript not executed in read-only TUI)", width, theme.Dim.Render)
+		lines = append(lines, wrapDashboardNotice("press 'o' to open this dashboard in the browser", width, theme.Dim.Render)...)
+		return fitDashboardLines(lines, width, maxLines)
 	case "davis", "davisCopilot", "prompt":
-		return fitDashboardLines([]string{
-			theme.Dim.Render(catalog.SafeText(st.entry.Tile.Type) + " tile (analysis is not executed)"),
-			theme.Dim.Render("press 'o' to open this dashboard in the browser"),
-		}, width, maxLines)
+		lines := wrapDashboardNotice(catalog.SafeText(st.entry.Tile.Type)+" tile (analysis is not executed)", width, theme.Dim.Render)
+		lines = append(lines, wrapDashboardNotice("press 'o' to open this dashboard in the browser", width, theme.Dim.Render)...)
+		return fitDashboardLines(lines, width, maxLines)
 	case "slo":
 		id := catalog.SafeText(st.entry.Tile.Input)
 		if id == "" {
 			id = "—"
 		}
-		return fitDashboardLines([]string{
-			theme.FactLabel.Render("SLO ") + theme.UID.Render(id),
-			theme.Dim.Render("press 'o' to view in Dashboards or ':slos' for live SLO status"),
-		}, width, maxLines)
+		lines := wrapDashboardNotice("SLO "+id, width, theme.FactLabel.Render)
+		lines = append(lines, wrapDashboardNotice("press 'o' to view in Dashboards or ':slos' for live SLO status", width, theme.Dim.Render)...)
+		return fitDashboardLines(lines, width, maxLines)
 	case "data":
 		if st.loading {
 			label := theme.Spin() + " running query…"
@@ -157,6 +157,15 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 	default:
 		return fitDashboardLines([]string{theme.Dim.Render("unsupported tile type: " + catalog.SafeText(st.entry.Tile.Type))}, width, maxLines)
 	}
+}
+
+func wrapDashboardNotice(text string, width int, render func(...string) string) []string {
+	wrapped := wrapLines(catalog.SafeText(text), max(1, width))
+	lines := make([]string, len(wrapped))
+	for i, line := range wrapped {
+		lines[i] = render(line)
+	}
+	return lines
 }
 
 func fitDashboardLines(lines []string, width, maxLines int) []string {

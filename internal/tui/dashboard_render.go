@@ -302,12 +302,20 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 		}
 
 		cards := make([]string, len(idxs))
+		bodyLines := make([][]string, len(idxs))
+		targetBodyHeight := 0
 		rowHasFocus := false
 		for i, idx := range idxs {
-			cards[i] = v.renderTileCard(idx, widths[i], false)
+			st := v.tiles[idx]
+			innerW := max(8, widths[i]-4)
+			bodyLines[i] = renderTileBody(st, innerW, cardBodyMaxLines(st.entry, false), false)
+			targetBodyHeight = max(targetBodyHeight, len(bodyLines[i]))
 			if idx == v.focus {
 				rowHasFocus = true
 			}
+		}
+		for i, idx := range idxs {
+			cards[i] = v.renderTileCardWithBody(idx, widths[i], bodyLines[i], targetBodyHeight)
 		}
 		// Join cards horizontally with a 1-space gutter.
 		joined := cards[0]
@@ -344,41 +352,33 @@ func (v *dashboardView) renderGrid(width, bodyH int) string {
 
 func (v *dashboardView) renderTileCard(idx, cardW int, zoomed bool) string {
 	st := v.tiles[idx]
-	focused := idx == v.focus
 	innerW := max(8, cardW-4) // border (2) + horizontal padding (2)
-
 	maxLines := cardBodyMaxLines(st.entry, zoomed)
 	bodyLines := renderTileBody(st, innerW, maxLines, zoomed)
+	return v.renderTileCardWithBody(idx, cardW, bodyLines, len(bodyLines))
+}
 
+func (v *dashboardView) renderTileCardWithBody(idx, cardW int, bodyLines []string, targetBodyHeight int) string {
+	st := v.tiles[idx]
+	focused := idx == v.focus
+	innerW := max(8, cardW-4) // border (2) + horizontal padding (2)
+	if len(bodyLines) < targetBodyHeight {
+		bodyLines = append(bodyLines, make([]string, targetBodyHeight-len(bodyLines))...)
+	}
 	// Tile header line inside card.
 	titleText := dashboardTileTitle(st.entry)
-	badge := catalog.SafeText(tileVizBadge(st.entry.Tile))
-	if st.timeframeLabel != "" {
-		gridLabel := st.timeframeBadge
-		if gridLabel == "" {
-			gridLabel = st.timeframeLabel
-		}
-		badge += " ⏱" + catalog.SafeText(gridLabel)
+	badge, titleMax := dashboardGridHeaderBadge(st, innerW, titleText)
+	if badge == "" {
+		titleMax = innerW
 	}
-	if st.showSegmentBadge {
-		badge += " S"
-	}
-	meta := ""
-	if st.entry.Tile.Type == "data" && st.hasLoaded && st.err == nil {
-		if innerW >= 18 {
-			meta = fmt.Sprintf(" %d", len(st.records))
-		}
-		if _, ok := noticeFor(st.queryNotices); ok {
-			meta += " ⚠"
-		}
-	}
-	badgePart := theme.Dim.Render("[" + catalog.SafeText(badge) + meta + "]")
-	titleMax := max(1, innerW-ansi.StringWidth(badgePart)-2)
 	titleStyle := theme.PanelTitle2
 	if focused {
 		titleStyle = theme.PanelTitle
 	}
-	hdr := titleStyle.Render(ansi.Truncate(titleText, titleMax, "…")) + " " + badgePart
+	hdr := titleStyle.Render(ansi.Truncate(titleText, max(1, titleMax), "…"))
+	if badge != "" {
+		hdr += " " + theme.Dim.Render(badge)
+	}
 
 	content := hdr + "\n" + strings.Join(bodyLines, "\n")
 	borderColor := theme.Border
@@ -393,27 +393,81 @@ func (v *dashboardView) renderTileCard(idx, cardW int, zoomed bool) string {
 	return box.Render(content)
 }
 
+func dashboardGridHeaderBadge(st *tileRenderState, innerW int, titleText string) (string, int) {
+	base := catalog.SafeText(tileVizBadge(st.entry.Tile))
+	titleReserve := min(ansi.StringWidth(titleText), max(8, innerW*2/3))
+	badgeWidth := innerW - titleReserve - 1
+
+	timeframe := ""
+	if st.timeframeLabel != "" {
+		gridLabel := st.timeframeBadge
+		if gridLabel == "" {
+			gridLabel = st.timeframeLabel
+		}
+		timeframe = "⏱" + catalog.SafeText(gridLabel)
+	}
+	segment := st.showSegmentBadge
+	count := ""
+	if st.entry.Tile.Type == "data" && st.hasLoaded && st.err == nil {
+		count = fmt.Sprint(len(st.records))
+	}
+	_, warning := noticeFor(st.queryNotices)
+
+	renderBadge := func(viz string, includeCount bool) string {
+		parts := []string{viz}
+		if timeframe != "" {
+			parts = append(parts, timeframe)
+		}
+		if segment {
+			parts = append(parts, "S")
+		}
+		if includeCount && count != "" {
+			parts = append(parts, count)
+		}
+		if warning {
+			parts = append(parts, "⚠")
+		}
+		return "[" + strings.Join(parts, " ") + "]"
+	}
+
+	badge := renderBadge(base, true)
+	if ansi.StringWidth(badge) > badgeWidth {
+		badge = renderBadge(base, false)
+	}
+	if ansi.StringWidth(badge) > badgeWidth && strings.HasPrefix(base, "unsupported viz ") {
+		badge = renderBadge(strings.TrimPrefix(base, "unsupported viz ")+"?", false)
+	}
+	if ansi.StringWidth(badge) > badgeWidth {
+		return "", innerW
+	}
+	return badge, titleReserve
+}
+
 func cardBodyMaxLines(entry catalog.DashboardTileEntry, zoomed bool) int {
 	if zoomed {
 		return 200
 	}
+	typeDefault := 8
 	switch entry.Tile.Type {
 	case "markdown":
-		return 6
+		typeDefault = 6
 	case "code", "slo":
-		return 3
+		typeDefault = 3
 	}
 	switch entry.Tile.Visualization {
 	case "singleValue", "meterBar", "gauge":
-		return 3
+		typeDefault = 3
 	case "lineChart", "areaChart", "barChart", "bandChart":
-		return 9
+		typeDefault = 9
 	case "categoricalBarChart", "pieChart", "donutChart", "honeycomb", "topList",
 		"histogram", "heatmap", "scatterplot", "treemap":
-		return 8
-	default:
-		return 8
+		typeDefault = 8
 	}
+	layoutLines := 16
+	if entry.Layout.H < 9 {
+		layoutLines = 2*max(0, entry.Layout.H) - 2
+	}
+	return max(typeDefault, layoutLines)
 }
 
 func tileVizBadge(t catalog.DashboardTile) string {
@@ -476,7 +530,7 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 		return ""
 	}
 	innerW := max(12, width-4)
-	bodyLines := renderTileBody(st, innerW, int(^uint(0)>>1), true)
+	bodyLines := renderTileBody(st, innerW, 200, true)
 
 	titleText := dashboardTileTitle(st.entry)
 	badge := catalog.SafeText(tileVizBadge(st.entry.Tile))

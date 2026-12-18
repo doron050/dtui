@@ -63,6 +63,7 @@ var dashboardGallerySlugs = []string{
 	"loading",
 	"unknown-viz",
 	"variable-modifiers",
+	"line-multi-legend",
 }
 
 func dashboardGalleryDoc(t *testing.T) *catalog.DashboardDoc {
@@ -98,10 +99,22 @@ func dashboardGalleryRun(dql string) ([]map[string]any, error) {
 		return []map[string]any{{"value": "18", "floor": "5", "ceiling": "25"}}, nil
 	case "gauge":
 		return []map[string]any{{"value": "72"}}, nil
-	case "line-multi":
+	case "line-multi", "line-multi-legend":
+		checkoutRequests := syntheticLongRange(2, 16, 24)
+		checkoutErrors := syntheticLongRange(1, 8, 24)
+		paymentsRequests := syntheticLongRange(1, 12, 24)
+		paymentsErrors := syntheticLongRange(0, 5, 24)
+		checkoutRequests[7], checkoutErrors[11], paymentsRequests[17] = nil, nil, nil
+		timeframe := map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T00:10:00Z"}
 		return []map[string]any{
-			{"service": "checkout", "requests": []any{"2", "4", "6", "5", "8"}, "errors": []any{"1", "2", nil, "2", "3"}},
-			{"service": "payments", "requests": []any{"1", "3", "4", "6", "7"}, "errors": []any{"0", "1", "1", "2", "2"}},
+			{
+				"service": "checkout", "requests": checkoutRequests, "errors": checkoutErrors,
+				"timeframe": timeframe, "interval": "300000000000",
+			},
+			{
+				"service": "payments", "requests": paymentsRequests, "errors": paymentsErrors,
+				"timeframe": timeframe, "interval": "300000000000",
+			},
 		}, nil
 	case "area-series":
 		requests := syntheticLongRange(16, 48, 24)
@@ -345,8 +358,8 @@ func TestDashboardGalleryUsesGrailSerializationAndMixedLayouts(t *testing.T) {
 	}
 	view := dashboardGalleryView(t)
 	card := strings.Split(ansi.Strip(view.renderTileCard(mustTileIndex(t, view.doc, "2"), 19, false)), "\n")
-	if len(card) < 3 || !strings.Contains(card[1], "[value S]") {
-		t.Errorf("narrow grid card should keep its badge on the header line: %q", card)
+	if len(card) < 3 || !strings.Contains(card[1], "Single value") {
+		t.Errorf("narrow grid card should preserve its title: %q", card)
 	}
 
 	checkString := func(slug, field string) {
