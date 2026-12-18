@@ -235,6 +235,79 @@ func TestDashboardLoadingTileElapsedTextUsesPinnedClock(t *testing.T) {
 	}
 }
 
+func TestDashboardMarkdownComplexityFallbackCoversLoadPath(t *testing.T) {
+	content, err := json.Marshal(map[string]any{
+		"version": 22,
+		"tiles": map[string]any{
+			"1": map[string]any{
+				"type": "markdown", "title": "Synthetic nested markdown",
+				"content": strings.Repeat("> ", 128) + "x",
+			},
+			"2": map[string]any{
+				"type": "data", "title": "Synthetic data",
+				"query": "fetch logs | limit 1", "visualization": "table",
+			},
+		},
+		"layouts": map[string]any{
+			"1": map[string]any{"x": 0, "y": 0, "w": 24, "h": 4},
+			"2": map[string]any{"x": 0, "y": 4, "w": 24, "h": 4},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal synthetic dashboard: %v", err)
+	}
+	v := newDashboardView(&dataSource{}, "dashboard-synthetic-complex-markdown", "Synthetic markdown", nil, catalog.DefaultTimeframe)
+	v.Update(bodySizeMsg{width: 80, height: 24})
+	v.beginGeneration()
+	t.Cleanup(func() {
+		if v.generationCancel != nil {
+			v.generationCancel()
+		}
+		if v.viewCancel != nil {
+			v.viewCancel()
+		}
+	})
+
+	start := time.Now()
+	messageStart := time.Now()
+	v.Update(dataMsg{
+		owner: dashDocOwner{v: v},
+		seq:   v.seq,
+		records: []map[string]any{{
+			"name": "Synthetic markdown", "content": string(content),
+		}},
+	})
+	messageElapsed := time.Since(messageStart)
+
+	viewStart := time.Now()
+	grid := ansi.Strip(v.View(80, 24))
+	viewElapsed := time.Since(viewStart)
+	if !strings.Contains(grid, "shown as plain text (markdown too complex)") {
+		t.Fatalf("grid view lacks the complexity fallback note:\n%s", grid)
+	}
+
+	v.focus, v.zoomed = 0, true
+	zoomStart := time.Now()
+	zoom := ansi.Strip(v.View(80, 24))
+	zoomElapsed := time.Since(zoomStart)
+	if !strings.Contains(zoom, "shown as plain text (markdown too complex)") {
+		t.Fatalf("zoom view lacks the complexity fallback note:\n%s", zoom)
+	}
+	total := time.Since(start)
+	t.Logf("complex markdown load path: message %s, grid View %s, zoom View %s, total %s",
+		messageElapsed, viewElapsed, zoomElapsed, total)
+	for name, elapsed := range map[string]time.Duration{
+		"document message": messageElapsed,
+		"grid View":        viewElapsed,
+		"zoom View":        zoomElapsed,
+		"total":            total,
+	} {
+		if elapsed > 2*time.Second {
+			t.Errorf("%s took %s, want under 2s", name, elapsed)
+		}
+	}
+}
+
 func TestDashboardLoadDirtyVariablesLeaveNonDataTilesLoaded(t *testing.T) {
 	doc := syntheticDashboardDoc(t, 2)
 	doc.Variables = []catalog.DashboardVariable{{Key: "Scope", Type: "text"}}
