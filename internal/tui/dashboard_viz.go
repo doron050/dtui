@@ -24,6 +24,7 @@ type tileRenderState struct {
 	records            []map[string]any
 	queryNotices       []exec.QueryNotification
 	loading            bool
+	loadingSince       time.Time
 	queued             bool
 	err                error
 	notices            int
@@ -100,7 +101,14 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 		}, width, maxLines)
 	case "data":
 		if st.loading {
-			return fitDashboardLines([]string{theme.Spinner.Render(theme.Spin() + " running query…")}, width, maxLines)
+			label := theme.Spin() + " running query…"
+			if !st.loadingSince.IsZero() {
+				elapsed := catalog.Now().Sub(st.loadingSince)
+				if elapsed >= 3*time.Second {
+					label += fmt.Sprintf(" %ds", int(elapsed/time.Second))
+				}
+			}
+			return fitDashboardLines([]string{theme.Spinner.Render(label)}, width, maxLines)
 		}
 		if !st.hasLoaded {
 			label := "scroll or zoom to load"

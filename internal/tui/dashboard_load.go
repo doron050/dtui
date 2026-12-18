@@ -607,6 +607,7 @@ func (v *dashboardView) dispatchTiles() tea.Cmd {
 			continue
 		}
 		st.loading = true
+		st.loadingSince = catalog.Now()
 		st.loadingFingerprint = st.queryFingerprint
 		v.invalidateTileRangeCache()
 		v.inFlight++

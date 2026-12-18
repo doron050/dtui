@@ -155,6 +155,11 @@ func TestDashboardLoadVisibleTileRangesIncludeTheirBoundaries(t *testing.T) {
 }
 
 func TestDashboardLoadSchedulingStartsIndexZeroAndRespectsLimit(t *testing.T) {
+	previousNow := catalog.Now
+	now := time.Date(2026, time.December, 14, 12, 0, 0, 0, time.UTC)
+	catalog.Now = func() time.Time { return now }
+	t.Cleanup(func() { catalog.Now = previousNow })
+
 	v := newDashboardView(&dataSource{}, "dashboard-synthetic-schedule-boundary", "Schedule boundary", nil, catalog.DefaultTimeframe)
 	v.doc = syntheticDashboardDoc(t, 1)
 	v.buildTiles()
@@ -183,6 +188,9 @@ func TestDashboardLoadSchedulingStartsIndexZeroAndRespectsLimit(t *testing.T) {
 	if v.inFlight != 1 || !v.tiles[0].loading {
 		t.Fatalf("first visible tile state = inFlight:%d loading:%v; want 1 and true", v.inFlight, v.tiles[0].loading)
 	}
+	if !v.tiles[0].loadingSince.Equal(now) {
+		t.Fatalf("tile loading started at %s, want dispatch time %s", v.tiles[0].loadingSince, now)
+	}
 
 	v.inFlight = maxConcurrentDashboardQueries
 	v.tileQueue = []int{0}
@@ -193,6 +201,37 @@ func TestDashboardLoadSchedulingStartsIndexZeroAndRespectsLimit(t *testing.T) {
 	}
 	if v.inFlight != maxConcurrentDashboardQueries || len(v.tileQueue) != 1 {
 		t.Fatalf("dispatch at the concurrency limit changed inFlight=%d queue=%v", v.inFlight, v.tileQueue)
+	}
+}
+
+func TestDashboardLoadingTileElapsedTextUsesPinnedClock(t *testing.T) {
+	previousNow := catalog.Now
+	start := time.Date(2026, time.December, 14, 12, 0, 0, 0, time.UTC)
+	now := start
+	catalog.Now = func() time.Time { return now }
+	t.Cleanup(func() { catalog.Now = previousNow })
+
+	st := &tileRenderState{
+		entry:        catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Type: "data"}},
+		loading:      true,
+		loadingSince: start,
+	}
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		suffix  string
+	}{
+		{name: "below threshold", elapsed: 2999 * time.Millisecond, suffix: "query…"},
+		{name: "at threshold", elapsed: 3 * time.Second, suffix: "3s"},
+		{name: "whole seconds", elapsed: 12*time.Second + 999*time.Millisecond, suffix: "12s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now = start.Add(tc.elapsed)
+			got := ansi.Strip(strings.Join(renderTileBody(st, 80, 6, true), "\n"))
+			if !strings.Contains(got, "running query…") || !strings.HasSuffix(got, tc.suffix) {
+				t.Errorf("loading tile text = %q, want running query text ending in %q", got, tc.suffix)
+			}
+		})
 	}
 }
 
