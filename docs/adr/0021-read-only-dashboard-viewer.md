@@ -67,6 +67,9 @@ documents. Their enforced budget is:
   budget use their defaults and show a visible notice.
 - Tile queries run only for tiles intersecting the viewport plus one screen of
   lookahead.
+- Dashboard markdown is rendered within a byte budget (grid ≈ lines×width×8
+  with a 4 KiB minimum; zoom 16 KiB) and the shared complexity limit, falling
+  back to marked plain text.
 - At most ten dashboard queries are in flight per generation, shared by
   variables and tiles. Tiles released together after a variable chain would
   otherwise load in many serial rounds. A refresh cancels the prior generation
