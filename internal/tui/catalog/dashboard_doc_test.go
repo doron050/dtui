@@ -1659,6 +1659,41 @@ func TestDashboardBaseQueryAndSegmentResolution(t *testing.T) {
 	}
 }
 
+func TestDashboardBaseQueryContinuationWithLeadingComments(t *testing.T) {
+	const baseQuery = "fetch spans | fieldsAdd base_marker = 1"
+	for _, tc := range []struct {
+		name         string
+		query        string
+		baseQueryKey string
+		compose      bool
+	}{
+		{name: "line comment", query: "// note\n| fieldsAdd x", baseQueryKey: "base", compose: true},
+		{name: "multiple line comments", query: "// a\n// b\n\n  | filter y", baseQueryKey: "base", compose: true},
+		{name: "block comment", query: "/* c */\n| filter y", baseQueryKey: "base", compose: true},
+		{name: "multiline block comment", query: "/* multi\nline */ | filter y", baseQueryKey: "base", compose: true},
+		{name: "line comment before source", query: "// note\nfetch logs", baseQueryKey: "base"},
+		{name: "unterminated block comment", query: "/* unterminated\n| filter y", baseQueryKey: "base"},
+		{name: "plain continuation", query: "| filter y", baseQueryKey: "base", compose: true},
+		{name: "without base query key", query: "// note\n| filter y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := DashboardDoc{
+				Content: DashboardDocContent{
+					BaseQueries: []DashboardBaseQuery{{Key: "base", Query: baseQuery}},
+				},
+			}
+			got := doc.QueryForTile(DashboardTile{Query: tc.query, BaseQueryKey: tc.baseQueryKey})
+			want := tc.query
+			if tc.compose {
+				want = strings.TrimSpace(baseQuery) + "\n" + strings.TrimSpace(tc.query)
+			}
+			if got != want {
+				t.Errorf("QueryForTile() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestDashboardVisualizationSettingsTolerateVariants(t *testing.T) {
 	doc, err := ParseDashboardDoc([]byte(`{
 		"tiles":{"1":{"type":"data","visualization":"categoricalBarChart","visualizationSettings":{

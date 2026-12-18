@@ -1430,6 +1430,8 @@ repo — the pattern is what generalizes.
   segments remain in scope. A tile with `baseQueryKey` composes its
   continuation query with the matching `content.baseQueries[]` entry; explore
   tiles execute their generated `query`, not `queryConfig`.
+- Continuation tile queries may begin with `//` comment lines before the
+  leading `|`; base-query composition preserves those comments.
 - Grail serializes `long` values as JSON strings, durations as nanosecond
   strings, and `range()` buckets as `{start,end}` objects. Timeseries results
   carry numeric arrays that may contain null gaps. `scalar:true` is not a

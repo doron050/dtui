@@ -974,11 +974,34 @@ func normalizeDashboardLayout(layout DashboardLayout) DashboardLayout {
 	return layout
 }
 
+func dashboardQueryIsContinuation(query string) bool {
+	for {
+		query = strings.TrimSpace(query)
+		if strings.HasPrefix(query, "//") {
+			lineEnd := strings.IndexAny(query, "\r\n")
+			if lineEnd < 0 {
+				return false
+			}
+			query = query[lineEnd+1:]
+			continue
+		}
+		if strings.HasPrefix(query, "/*") {
+			commentEnd := strings.Index(query, "*/")
+			if commentEnd < 0 {
+				return false
+			}
+			query = query[commentEnd+2:]
+			continue
+		}
+		return strings.HasPrefix(query, "|")
+	}
+}
+
 // QueryForTile returns a tile's executable DQL, composing a referenced base
 // query only when the tile query is a continuation pipeline.
 func (d *DashboardDoc) QueryForTile(tile DashboardTile) string {
 	query := tile.Query
-	if tile.BaseQueryKey == "" || !strings.HasPrefix(strings.TrimSpace(query), "|") {
+	if tile.BaseQueryKey == "" || !dashboardQueryIsContinuation(query) {
 		return query
 	}
 	bases := append(append([]DashboardBaseQuery(nil), d.BaseQueries...), d.Content.BaseQueries...)
