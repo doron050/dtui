@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -16,25 +17,75 @@ import (
 // mdLinkRe strips Markdown links `[label](url)` -> `label` in table cells.
 var mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 
+const (
+	minGridMarkdownBytes = 4096
+	maxZoomMarkdownBytes = 64 * 1024
+)
+
 func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
-	raw := strings.TrimSpace(st.entry.Tile.Content)
+	original := st.entry.Tile.Content
+	raw := strings.TrimSpace(original)
 	if raw == "" {
 		return []string{theme.Dim.Render("(empty markdown)")}
 	}
-	if st.mdCache == "" || st.mdWidth != width {
-		rendered, err := renderGlamourMarkdown(raw, width)
-		if err != nil {
-			st.mdCache = wrap(catalog.SafeText(raw), width)
-		} else {
-			st.mdCache = strings.TrimSpace(rendered)
-		}
-		st.mdWidth = width
+	input, truncated := truncateDashboardMarkdown(raw, dashboardMarkdownInputLimit(width, maxLines, zoomed))
+	cacheIndex := 0
+	if zoomed {
+		cacheIndex = 1
 	}
-	lines := strings.Split(st.mdCache, "\n")
+	key := markdownRenderCacheKey{width: width, zoomed: zoomed}
+	cache := &st.mdCaches[cacheIndex]
+	if !cache.valid || cache.key != key {
+		rendered, err := renderGlamourMarkdown(input, width)
+		if err != nil {
+			rendered = wrap(catalog.SafeText(input), width)
+		} else {
+			rendered = strings.TrimSpace(rendered)
+		}
+		if zoomed && truncated {
+			kilobytes := (len(original) + 1023) / 1024
+			note := fmt.Sprintf("… markdown truncated (%d KB); press o to open in the browser", kilobytes)
+			if rendered != "" {
+				rendered += "\n"
+			}
+			rendered += theme.Dim.Render(note)
+		}
+		cache.key = key
+		cache.rendered = rendered
+		cache.valid = true
+	}
+	lines := strings.Split(cache.rendered, "\n")
 	if zoomed {
 		return lines
 	}
 	return clampLinesWithMore(lines, maxLines)
+}
+
+func dashboardMarkdownInputLimit(width, maxLines int, zoomed bool) int {
+	if zoomed {
+		return maxZoomMarkdownBytes
+	}
+	width = max(width, 1)
+	maxLines = max(maxLines, 1)
+	maxInt := int(^uint(0) >> 1)
+	if maxLines > maxInt/width/8 {
+		return maxInt
+	}
+	return max(minGridMarkdownBytes, maxLines*width*8)
+}
+
+func truncateDashboardMarkdown(text string, limit int) (string, bool) {
+	if len(text) <= limit {
+		return text, false
+	}
+	cut := max(0, limit)
+	for cut > 0 && cut < len(text) && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	if newline := strings.LastIndexByte(text[:cut], '\n'); newline >= 0 {
+		cut = newline + 1
+	}
+	return text[:cut], true
 }
 
 // --- table / raw / recordList ------------------------------------------------

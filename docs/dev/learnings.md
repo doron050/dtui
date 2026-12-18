@@ -1574,6 +1574,9 @@ the user intended.
 
 ## 3b. Visual design (theme package)
 
+- **Glamour word wrap is quadratic in whitespace-free token length.** Base64
+  data-URI images in dashboard markdown can form a single long token, so
+  markdown is token-capped and size-capped before rendering.
 - **The palette is adaptive with explicit fallbacks.** Every color in
   `internal/tui/theme` is a `lipgloss.CompleteAdaptiveColor`: truecolor hex
   (Catppuccin Mocha/Latte) plus hand-picked ANSI-256 and ANSI-16 fallbacks per

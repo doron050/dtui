@@ -27,8 +27,7 @@ type tileRenderState struct {
 	queued             bool
 	err                error
 	notices            int
-	mdCache            string
-	mdWidth            int
+	mdCaches           [2]markdownRenderCache
 	hasLoaded          bool
 	segments           []exec.FilterSegmentRef
 	queryFingerprint   string
@@ -39,6 +38,17 @@ type tileRenderState struct {
 	timeframeBadge     string
 	timeframeStart     string
 	timeframeEnd       string
+}
+
+type markdownRenderCacheKey struct {
+	width  int
+	zoomed bool
+}
+
+type markdownRenderCache struct {
+	key      markdownRenderCacheKey
+	rendered string
+	valid    bool
 }
 
 var dashboardHexColorRe = regexp.MustCompile(`#([0-9a-fA-F]{6})`)
