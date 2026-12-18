@@ -120,7 +120,7 @@ func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 
 	bars := dashboardGalleryTileState(t, "bar-series")
 	barLines := renderTimeseriesBarTile(bars, 156, 12, true)
-	if len(barLines) < 7 {
+	if len(barLines) < 12 {
 		t.Fatalf("timeseries bar output has %d lines, want plot rows", len(barLines))
 	}
 	barText := ansi.Strip(strings.Join(barLines, "\n"))
@@ -128,7 +128,7 @@ func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 		t.Errorf("bar-chart endpoints should use timeframe start/end:\n%s", barText)
 	}
 	topBars := strings.Count(ansi.Strip(barLines[0]), "█")
-	bottomBars := strings.Count(ansi.Strip(barLines[6]), "█")
+	bottomBars := strings.Count(ansi.Strip(barLines[10]), "█")
 	if topBars >= bottomBars || bottomBars != 48 {
 		t.Errorf("bar heights are not scaled from zero or buckets were dropped: top=%d bottom=%d", topBars, bottomBars)
 	}
@@ -136,7 +136,7 @@ func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 		t.Error("timeseries bar output should resample to width rather than append an ellipsis")
 	}
 	narrowBars := renderTimeseriesBarTile(bars, 80, 12, true)
-	if len(narrowBars) < 7 || strings.Count(ansi.Strip(narrowBars[6]), "█") != 39 {
+	if len(narrowBars) < 12 || strings.Count(ansi.Strip(narrowBars[10]), "█") != 35 {
 		t.Errorf("narrow timeseries bar chart did not resample to its available width: %q", narrowBars)
 	}
 	for _, line := range narrowBars {
@@ -191,8 +191,9 @@ func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 	geometryLines := renderBandChartTile(geometryBand, 80, 10, true)
 	geometryRows := strings.Split(ansi.Strip(strings.Join(geometryLines, "\n")), "\n")
 	topBandRow, bottomBandRow, averageRow := -1, -1, -1
-	plotColumn := 11
-	for row, line := range geometryRows[:min(7, len(geometryRows))] {
+	plotColumn := 10
+	chartRows := len(geometryRows) - 1
+	for row, line := range geometryRows[:chartRows] {
 		cells := []rune(line)
 		if len(cells) <= plotColumn {
 			continue
@@ -211,7 +212,7 @@ func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 		t.Errorf("average glyph row %d falls outside band rows %d–%d:\n%s",
 			averageRow, topBandRow, bottomBandRow, strings.Join(geometryRows, "\n"))
 	}
-	if !strings.Contains(geometryRows[0], "8") || !strings.Contains(geometryRows[min(6, len(geometryRows)-1)], "2") {
+	if !strings.Contains(geometryRows[0], "8") || !strings.Contains(geometryRows[chartRows-1], "2") {
 		t.Errorf("band chart is missing line-chart-style y-axis labels:\n%s", strings.Join(geometryRows, "\n"))
 	}
 }

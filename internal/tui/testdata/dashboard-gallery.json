@@ -769,6 +769,23 @@
       "title": "Variable modifiers",
       "query": "fetch synthetic.dashboard | filter tile == \"variable-modifiers\" and service == $Service and in(environment, array($Environment)) and matchesPhrase(content, $Phrase:triplequote) | summarize count(), by:{$Dimension:backtick} | limit $Limit:noquote | fieldsAdd from=toTimestamp($dt_timeframe_from), to=toTimestamp($dt_timeframe_to)",
       "visualization": "table"
+    },
+    "49": {
+      "type": "data",
+      "title": "Multi-series line with legend",
+      "query": "fetch synthetic.dashboard | filter tile == \"line-multi-legend\"",
+      "visualization": "lineChart",
+      "visualizationSettings": {
+        "dataMapping": {
+          "displayedFields": ["service"]
+        },
+        "chartSettings": {
+          "gapPolicy": "gap"
+        },
+        "legend": {
+          "showLegend": true
+        }
+      }
     }
   },
   "layouts": {
@@ -819,6 +836,7 @@
     "45": { "x": 8, "y": 84, "w": 8, "h": 4 },
     "46": { "x": 16, "y": 84, "w": 8, "h": 4 },
     "47": { "x": 0, "y": 88, "w": 8, "h": 4 },
-    "48": { "x": 8, "y": 88, "w": 8, "h": 4 }
+    "48": { "x": 8, "y": 88, "w": 8, "h": 4 },
+    "49": { "x": 16, "y": 88, "w": 8, "h": 4 }
   }
 }

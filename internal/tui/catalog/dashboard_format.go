@@ -74,6 +74,35 @@ func FormatDashboardNumber(val float64, uo *DashboardUnitOverride) string {
 	return FormatValue(val)
 }
 
+// FormatDashboardAxisNumber formats unitless chart-axis values compactly while
+// preserving explicit dashboard units and decimal settings.
+func FormatDashboardAxisNumber(val float64, uo *DashboardUnitOverride) string {
+	if uo != nil && (uo.BaseUnit != "" || uo.Suffix != "" || uo.Decimals != nil) {
+		return FormatDashboardNumber(val, uo)
+	}
+	if math.IsNaN(val) || math.IsInf(val, 0) || math.Abs(val) < 10_000 {
+		return FormatDashboardNumber(val, nil)
+	}
+	for _, unit := range []struct {
+		threshold float64
+		suffix    string
+	}{
+		{threshold: 1e12, suffix: "T"},
+		{threshold: 1e9, suffix: "B"},
+		{threshold: 1e6, suffix: "M"},
+		{threshold: 1e3, suffix: "k"},
+	} {
+		if math.Abs(val) >= unit.threshold {
+			scaled := strconv.FormatFloat(val/unit.threshold, 'f', 1, 64)
+			if strings.Contains(scaled, ".") {
+				scaled = strings.TrimRight(strings.TrimRight(scaled, "0"), ".")
+			}
+			return scaled + unit.suffix
+		}
+	}
+	return FormatDashboardNumber(val, nil)
+}
+
 // EvalThreshold evaluates a list of Dynatrace threshold rules against val and
 // returns a theme class ("crit", "err", "warn", "ok", "accent") when a rule
 // matches.

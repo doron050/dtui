@@ -16,6 +16,9 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 	if len(series) == 0 {
 		return []string{theme.Dim.Render("∅ no timeseries values")}
 	}
+	if maxLines < 1 {
+		return nil
+	}
 	maxValue := 0.0
 	buckets := 0
 	for _, s := range series {
@@ -29,11 +32,22 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 	if maxValue <= 0 {
 		maxValue = 1
 	}
-	chartH := max(2, min(7, maxLines-2))
-	if !zoomed {
-		chartH = min(chartH, 4)
+	yAxisW := min(9, max(1, width-2))
+	chartW := max(1, width-yAxisW-1)
+	startLabel, endLabel := "", ""
+	if len(st.records) > 0 {
+		startLabel, endLabel = extractTimeframeLabels(st.records[0])
 	}
-	maxBuckets := max(1, (width-1)/(len(series)+1))
+	axisLines := 0
+	if startLabel != "" {
+		axisLines = 1
+	}
+	legendLines := 0
+	if len(series) > 1 {
+		legendLines = 1
+	}
+	chartH := max(1, maxLines-axisLines-legendLines)
+	maxBuckets := max(1, (chartW+1)/(len(series)+1))
 	bucketLimit := min(buckets, maxBuckets)
 	seriesValues := make([][]float64, len(series))
 	for i := range series {
@@ -43,7 +57,24 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 	for rowIndex := range chartH {
 		row := chartH - rowIndex
 		var line strings.Builder
-		line.WriteByte(' ')
+		labelValue := 0.0
+		label := strings.Repeat(" ", yAxisW)
+		tick := "│"
+		switch {
+		case rowIndex == 0:
+			labelValue = maxValue
+			tick = "┤"
+		case chartH >= 5 && rowIndex == chartH/2:
+			labelValue = maxValue / 2
+			tick = "┤"
+		case rowIndex == chartH-1:
+			labelValue = 0
+			tick = "┤"
+		}
+		if tick == "┤" {
+			label = fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(labelValue, series[0].unit), yAxisW, "…"))
+		}
+		line.WriteString(theme.Dim.Render(label + tick))
 		for bucket := 0; bucket < bucketLimit; bucket++ {
 			for i, values := range seriesValues {
 				glyph := " "
@@ -57,7 +88,11 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 				line.WriteByte(' ')
 			}
 		}
-		out = append(out, line.String())
+		rowText := line.String()
+		if got := ansi.StringWidth(rowText); got < width {
+			rowText += strings.Repeat(" ", width-got)
+		}
+		out = append(out, rowText)
 	}
 	if len(series) > 1 {
 		names := make([]string, 0, len(series))
@@ -66,10 +101,8 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 		}
 		out = append(out, dashboardSeriesLegend(names, width))
 	}
-	if len(st.records) > 0 {
-		if start, end := extractTimeframeLabels(st.records[0]); start != "" {
-			out = append(out, " "+theme.Dim.Render(start+" → "+end))
-		}
+	if startLabel != "" {
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabels(startLabel, endLabel, chartW)))
 	}
 	return clampLines(out, maxLines)
 }
@@ -155,12 +188,12 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if maxValue <= minValue {
 		maxValue = minValue + 1
 	}
-	yAxisW := min(9, max(1, width-6))
-	chartW := max(1, width-yAxisW-2)
-	chartH := max(2, min(7, maxLines-2))
-	if !zoomed {
-		chartH = min(chartH, 4)
+	yAxisW := min(9, max(1, width-2))
+	chartW := max(1, width-yAxisW-1)
+	if maxLines < 1 {
+		return nil
 	}
+	chartH := max(1, maxLines-1)
 	lows := resampleSeries(series[low].values, chartW)
 	highs := resampleSeries(series[high].values, chartW)
 	avgs := []float64(nil)
@@ -171,17 +204,20 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if avg >= 0 {
 		unitSeries = avg
 	}
-	topLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(maxValue, series[unitSeries].unit), yAxisW, "…"))
-	bottomLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(minValue, series[unitSeries].unit), yAxisW, "…"))
+	middleLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber((maxValue+minValue)/2, series[unitSeries].unit), yAxisW, "…"))
+	topLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(maxValue, series[unitSeries].unit), yAxisW, "…"))
+	bottomLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(minValue, series[unitSeries].unit), yAxisW, "…"))
 	var out []string
 	for row := range chartH {
 		yValue := math.FMA(-float64(row)/float64(max(1, chartH-1)), maxValue-minValue, maxValue)
 		var line strings.Builder
-		line.WriteByte(' ')
 		axisLabel, tick := strings.Repeat(" ", yAxisW), "│"
-		if row == 0 {
+		switch {
+		case row == 0:
 			axisLabel, tick = topLabel, "┤"
-		} else if row == chartH-1 {
+		case chartH >= 5 && row == chartH/2:
+			axisLabel, tick = middleLabel, "┤"
+		case row == chartH-1:
 			axisLabel, tick = bottomLabel, "┤"
 		}
 		line.WriteString(theme.Dim.Render(axisLabel + tick))

@@ -48,40 +48,68 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 	if len(series) == 0 {
 		return []string{theme.Dim.Render("∅ no timeseries values")}
 	}
-
-	maxSeries := 3
-	if zoomed {
-		maxSeries = 8
+	if maxLines < 1 {
+		return nil
 	}
+
+	const maxSeries = 8
 	omitted := 0
 	if len(series) > maxSeries {
 		omitted = len(series) - maxSeries
 		series = series[:maxSeries]
 	}
 
-	const yAxisW = 9
-	chartW := width - yAxisW - 2
-	if chartW < 12 {
-		chartW = 12
-	}
+	yAxisW := min(9, max(1, width-2))
+	chartW := max(1, width-yAxisW-1)
 
 	showLegend := vs.Legend == nil || vs.Legend.ShowLegend == nil || *vs.Legend.ShowLegend
-	// Reserve lines for legend + time axis.
+	startLbl, endLbl := extractTimeframeLabels(st.records[0])
+	axisLines := 0
+	if startLbl != "" {
+		axisLines = 1
+	}
+	hint := ""
+	if omitted > 0 {
+		hint = fmt.Sprintf(" +%d series", omitted)
+	}
 	legendLines := 0
 	if showLegend {
 		legendLines = len(series)
 	}
-	if omitted > 0 {
+	if hint != "" {
 		legendLines++
 	}
-	chartH := maxLines - legendLines - 1
-	if zoomed && chartH > 14 {
-		chartH = 14
-	} else if !zoomed && chartH > 6 {
-		chartH = 6
+	chartH := maxLines - axisLines - legendLines
+	useCompactLegend := false
+	dropLegend := false
+	var compactLegend []string
+	if showLegend && (chartH < 3 || width < 24) {
+		compactLegend = dashboardCompactSeriesLegend(series, width)
+		chartH = maxLines - axisLines - len(compactLegend)
+		if hint != "" {
+			chartH--
+		}
+		if chartH < 3 {
+			dropLegend = true
+			compactLegend = nil
+			hint = fmt.Sprintf(" +%d series", len(series)+omitted)
+			chartH = maxLines - axisLines - 1
+		} else {
+			useCompactLegend = true
+		}
 	}
-	if chartH < 2 {
-		chartH = 2
+	if !showLegend {
+		chartH = maxLines - axisLines
+		if hint != "" {
+			chartH--
+		}
+	}
+	if chartH < 1 {
+		var out []string
+		if hint != "" {
+			out = append(out, theme.Dim.Render(hint))
+		}
+		return clampLines(out, maxLines)
 	}
 
 	// Compute shared Y range across plotted series.
@@ -121,8 +149,9 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 	}
 
 	unit := series[0].unit
-	topLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(maxV, unit), yAxisW, "…"))
-	botLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardNumber(minV, unit), yAxisW, "…"))
+	topLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(maxV, unit), yAxisW, "…"))
+	botLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(minV, unit), yAxisW, "…"))
+	midLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber((maxV+minV)/2, unit), yAxisW, "…"))
 	blankLbl := strings.Repeat(" ", yAxisW)
 
 	var out []string
@@ -133,6 +162,11 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 		case 0:
 			lbl = topLbl
 			tick = "┤"
+		case len(canvas) / 2:
+			if len(canvas) >= 5 {
+				lbl = midLbl
+				tick = "┤"
+			}
 		case len(canvas) - 1:
 			lbl = botLbl
 			tick = "┤"
@@ -140,36 +174,65 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 		out = append(out, theme.Dim.Render(lbl+tick)+theme.Chart.Render(row))
 	}
 
-	// Time axis labels from timeframe field if present.
-	if startLbl, endLbl := extractTimeframeLabels(st.records[0]); startLbl != "" {
-		pad := chartW - len(startLbl) - len(endLbl)
-		if pad < 1 {
-			pad = 1
-		}
-		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+startLbl+strings.Repeat(" ", pad)+endLbl))
+	if axisLines > 0 {
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabels(startLbl, endLbl, chartW)))
 	}
 
-	// Compact series legend with latest & avg stats.
-	for i, s := range series {
-		if !showLegend {
-			break
+	if showLegend && !dropLegend {
+		if useCompactLegend {
+			out = append(out, compactLegend...)
+		} else {
+			for i, s := range series {
+				lastV, avgV := seriesLastAvg(s.values)
+				dot := theme.SeriesAt(i).Render("●")
+				stats := fmt.Sprintf("last %s  avg %s",
+					catalog.FormatDashboardNumber(lastV, s.unit),
+					catalog.FormatDashboardNumber(avgV, s.unit))
+				statsW := min(ansi.StringWidth(stats), max(1, width-6))
+				stats = ansi.Truncate(stats, statsW, "…")
+				nameMax := max(1, width-statsW-5)
+				name := ansi.Truncate(catalog.SafeText(s.name), nameMax, "…")
+				out = append(out, fmt.Sprintf(" %s %s  %s", dot, name, theme.Dim.Render(stats)))
+			}
 		}
-		lastV, avgV := seriesLastAvg(s.values)
-		dot := theme.SeriesAt(i).Render("●")
-		stats := fmt.Sprintf("last %s  avg %s",
-			catalog.FormatDashboardNumber(lastV, s.unit),
-			catalog.FormatDashboardNumber(avgV, s.unit))
-		nameMax := width - ansi.StringWidth(stats) - 5
-		if nameMax < 6 {
-			nameMax = 6
+	}
+	if hint != "" {
+		out = append(out, theme.Dim.Render(hint))
+	}
+	return clampLines(out, maxLines)
+}
+
+func dashboardCompactSeriesLegend(series []dashSeries, width int) []string {
+	width = max(1, width)
+	var lines []string
+	current := ""
+	for i, item := range series {
+		name := catalog.SafeText(item.name)
+		name = ansi.Truncate(name, max(1, width-3), "…")
+		token := theme.SeriesAt(i).Render("●") + " " + name
+		candidate := token
+		if current != "" {
+			candidate = current + "  " + token
 		}
-		name := ansi.Truncate(catalog.SafeText(s.name), nameMax, "…")
-		out = append(out, fmt.Sprintf(" %s %s  %s", dot, name, theme.Dim.Render(stats)))
+		if current != "" && ansi.StringWidth(candidate) > width {
+			lines = append(lines, " "+current)
+			current = token
+		} else {
+			current = candidate
+		}
 	}
-	if omitted > 0 {
-		out = append(out, theme.Dim.Render(fmt.Sprintf(" … +%d more series (enter to zoom)", omitted)))
+	if current != "" {
+		lines = append(lines, " "+current)
 	}
-	return out
+	return lines
+}
+
+func dashboardTimeAxisLabels(start, end string, width int) string {
+	width = max(1, width)
+	start = ansi.Truncate(start, max(1, width/2), "…")
+	end = ansi.Truncate(end, max(1, width-ansi.StringWidth(start)), "…")
+	gap := max(0, width-ansi.StringWidth(start)-ansi.StringWidth(end))
+	return start + strings.Repeat(" ", gap) + end
 }
 
 func extractTimeseries(records []map[string]any, vs catalog.DashboardVizSettings) []dashSeries {
