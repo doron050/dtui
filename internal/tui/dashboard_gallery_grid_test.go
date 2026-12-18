@@ -63,7 +63,7 @@ func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 		}
 	}
 	barCellW := max(1, min(3, (156-len(histogram.records))/len(histogram.records)))
-	if got, want := strings.Count(ansi.Strip(histogramLines[5]), "█"), positiveBuckets*barCellW; got != want {
+	if got, want := strings.Count(ansi.Strip(histogramLines[len(histogramLines)-3]), "█"), positiveBuckets*barCellW; got != want {
 		t.Errorf("histogram hides positive buckets: visible bar cells = %d, want %d", got, want)
 	}
 	narrowHistogram := renderHistogramTile(histogram, 80, 12, true)
@@ -77,7 +77,7 @@ func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 		}
 	}
 	narrowBarCellW := max(1, min(3, (80-len(histogram.records))/len(histogram.records)))
-	if got, want := strings.Count(ansi.Strip(narrowHistogram[5]), "█"), positiveBuckets*narrowBarCellW; got != want {
+	if got, want := strings.Count(ansi.Strip(narrowHistogram[len(narrowHistogram)-3]), "█"), positiveBuckets*narrowBarCellW; got != want {
 		t.Errorf("narrow histogram hides positive buckets: visible bar cells = %d, want %d", got, want)
 	}
 	numericHistogram := &tileRenderState{
@@ -101,8 +101,15 @@ func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 
 	heatmap := dashboardGalleryTileState(t, "heatmap-timeseries")
 	heatmapLines := renderTimeseriesHeatmap(heatmap, 80, 8, true)
-	if len(heatmapLines) == 0 || !strings.Contains(heatmapLines[0], "ERROR") ||
-		!strings.Contains(ansi.Strip(heatmapLines[0]), "░") {
+	errorRow := ""
+	for _, line := range heatmapLines {
+		plain := ansi.Strip(line)
+		if strings.Contains(plain, "ERROR") {
+			errorRow = plain
+			break
+		}
+	}
+	if errorRow == "" || !strings.Contains(errorRow, "░") {
 		t.Errorf("positive low-valued heatmap cells should have a visible shade: %q", heatmapLines)
 	}
 	records := dashboardGalleryTileState(t, "heatmap-records")
@@ -187,11 +194,18 @@ func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 			t.Errorf("scatterplot axis label %q missing:\n%s", want, scatterText)
 		}
 	}
-	if !strings.Contains(scatterText, "avg ms 0 → 2.05") {
-		t.Errorf("scatterplot did not honor its configured y-axis range:\n%s", scatterText)
+	for _, label := range []string{
+		"2.05",
+		catalog.FormatDashboardAxisNumber(1.025, nil),
+		"0",
+		"spans 0 → 25.9k",
+	} {
+		if !strings.Contains(scatterText, label) {
+			t.Errorf("scatterplot omitted configured axis value %q:\n%s", label, scatterText)
+		}
 	}
 	plotTop := []rune(ansi.Strip(scatterLines[1]))
-	if len(plotTop) < 2 || plotTop[len(plotTop)-1] == 0x2800 {
+	if len(plotTop) < 2 || plotTop[len(plotTop)-1] != '•' {
 		t.Errorf("scatterplot did not use the full plot width: %q", scatterLines[1])
 	}
 	for _, line := range scatterLines {

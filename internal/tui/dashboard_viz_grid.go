@@ -56,16 +56,10 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 		return renderTableTile(st, width, maxLines, zoomed)
 	}
 	limit := min(len(buckets), max(1, width/4))
-	if !zoomed {
-		limit = min(limit, 8)
-	}
 	if len(buckets) > limit {
 		buckets = buckets[:limit]
 	}
-	chartH := max(1, min(6, maxLines-2))
-	if !zoomed {
-		chartH = min(chartH, 4)
-	}
+	chartH := max(1, maxLines-2)
 	if maxValue == 0 {
 		maxValue = 1
 	}
@@ -301,10 +295,18 @@ func renderTimeseriesHeatmap(st *tileRenderState, width, maxLines int, zoomed bo
 	if len(series) == 0 {
 		return []string{theme.Dim.Render("∅ no timeseries values")}
 	}
-	cols := max(1, min(width-12, len(series[0].values)))
-	rows := maxLines - 1
-	if !zoomed {
-		rows = min(rows, 6)
+	if maxLines < 1 {
+		return nil
+	}
+	nameW := max(5, min(12, width/4))
+	cols := max(1, width-nameW-2)
+	startLabel, endLabel := "", ""
+	if len(st.records) > 0 {
+		startLabel, endLabel = extractTimeframeLabels(st.records[0])
+	}
+	rows := maxLines
+	if startLabel != "" {
+		rows--
 	}
 	if len(series) > rows {
 		series = series[:rows]
@@ -320,8 +322,10 @@ func renderTimeseriesHeatmap(st *tileRenderState, width, maxLines int, zoomed bo
 	}
 	shades := []string{" ", "░", "▒", "▓", "█"}
 	var out []string
+	if startLabel != "" {
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", nameW+2)+dashboardTimeAxisLabels(startLabel, endLabel, cols)))
+	}
 	for _, s := range series {
-		nameW := max(5, min(12, width-cols-3))
 		line := " " + padRight(ansi.Truncate(s.name, nameW, "…"), nameW) + " "
 		values := resampleSeries(s.values, cols)
 		for _, value := range values {
@@ -400,6 +404,9 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 	if len(st.records) == 0 {
 		return []string{theme.Dim.Render("∅ no points")}
 	}
+	if maxLines < 1 {
+		return nil
+	}
 	vs := st.entry.Tile.VisualizationSettings
 	xField, yField := "", ""
 	if vs.DataMapping != nil {
@@ -447,22 +454,6 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 	if maxY == minY {
 		maxY = minY + 1
 	}
-	canvasW := max(4, width-2)
-	canvasH := max(2, min(10, maxLines-2))
-	pixelsW, pixelsH := canvasW*2, canvasH*4
-	canvas := make([][]uint8, canvasH)
-	for y := range canvas {
-		canvas[y] = make([]uint8, canvasW)
-	}
-	for _, point := range points {
-		px := int(math.Round((point.x - minX) / (maxX - minX) * float64(pixelsW-1)))
-		py := int(math.Round((maxY - point.y) / (maxY - minY) * float64(pixelsH-1)))
-		cellX, subX := px/2, px%2
-		cellY, subY := py/4, py%4
-		if cellX >= 0 && cellX < canvasW && cellY >= 0 && cellY < canvasH {
-			canvas[cellY][cellX] |= brailleDotBit(subX, subY)
-		}
-	}
 	xLabel, yLabel := xField, yField
 	if vs.Axes != nil {
 		if vs.Axes.XAxis != nil && vs.Axes.XAxis.Label != "" {
@@ -472,19 +463,61 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 			yLabel = vs.Axes.YAxis.Label
 		}
 	}
-	var out []string
-	out = append(out, " "+theme.Dim.Render(fmt.Sprintf("%s %s → %s", yLabel,
-		catalog.FormatDashboardNumber(minY, nil), catalog.FormatDashboardNumber(maxY, nil))))
-	for _, row := range canvas {
-		var line strings.Builder
-		line.WriteString(" ")
-		for _, bits := range row {
-			line.WriteRune(rune(0x2800 + int(bits)))
-		}
-		out = append(out, theme.Chart.Render(line.String()))
+	yAxisLabels := []string{
+		catalog.FormatDashboardAxisNumber(maxY, nil),
+		catalog.FormatDashboardAxisNumber((maxY+minY)/2, nil),
+		catalog.FormatDashboardAxisNumber(minY, nil),
 	}
-	out = append(out, " "+theme.Dim.Render(fmt.Sprintf("%s %s → %s", xLabel,
-		catalog.FormatDashboardNumber(minX, nil), catalog.FormatDashboardNumber(maxX, nil))))
+	yAxisW := max(3, max(ansi.StringWidth(yAxisLabels[0]),
+		max(ansi.StringWidth(yAxisLabels[1]), ansi.StringWidth(yAxisLabels[2]))))
+	yAxisW = min(yAxisW, max(1, width-2))
+	canvasW := max(1, width-yAxisW-1)
+	canvasH := max(1, maxLines-2)
+	canvas := make([][]string, canvasH)
+	for y := range canvas {
+		canvas[y] = make([]string, canvasW)
+	}
+	for _, point := range points {
+		cellX := int(math.Round((point.x - minX) / (maxX - minX) * float64(canvasW-1)))
+		cellY := int(math.Round((maxY - point.y) / (maxY - minY) * float64(canvasH-1)))
+		if cellX < 0 || cellX >= canvasW || cellY < 0 || cellY >= canvasH {
+			continue
+		}
+		marker := theme.SeriesAt(0).Render("•")
+		if class, ok := evalFieldThreshold(yField, point.y, vs.Thresholds); ok {
+			marker = dashboardClass(class, "•")
+		} else if class, ok := evalDashboardColoring(vs.Coloring, yField, point.y); ok {
+			marker = dashboardClass(class, "•")
+		}
+		canvas[cellY][cellX] = marker
+	}
+	var out []string
+	out = append(out, theme.Dim.Render(ansi.Truncate(" "+catalog.SafeText(yLabel), width, "…")))
+	for rowIndex, row := range canvas {
+		var line strings.Builder
+		label := strings.Repeat(" ", yAxisW)
+		tick := "│"
+		switch {
+		case rowIndex == 0:
+			label, tick = yAxisLabels[0], "┤"
+		case canvasH >= 3 && rowIndex == canvasH/2:
+			label, tick = yAxisLabels[1], "┤"
+		case rowIndex == canvasH-1:
+			label, tick = yAxisLabels[2], "┤"
+		}
+		line.WriteString(theme.Dim.Render(fmt.Sprintf("%*s%s", yAxisW, label, tick)))
+		for _, marker := range row {
+			if marker == "" {
+				line.WriteByte(' ')
+			} else {
+				line.WriteString(marker)
+			}
+		}
+		out = append(out, line.String())
+	}
+	xAxis := fmt.Sprintf(" %s %s → %s", catalog.SafeText(xLabel),
+		catalog.FormatDashboardAxisNumber(minX, nil), catalog.FormatDashboardAxisNumber(maxX, nil))
+	out = append(out, theme.Dim.Render(ansi.Truncate(xAxis, width, "…")))
 	return clampLines(out, maxLines)
 }
 
@@ -544,9 +577,6 @@ func renderTreemapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 		return []string{theme.Dim.Render("∅ no treemap nodes")}
 	}
 	limit := maxLines
-	if !zoomed {
-		limit = min(limit, 8)
-	}
 	if len(items) > limit {
 		items = items[:limit]
 	}

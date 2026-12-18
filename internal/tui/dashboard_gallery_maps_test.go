@@ -92,7 +92,7 @@ func TestDashboardMapPieGaugeTableAndDurationRegressions(t *testing.T) {
 	gauge := dashboardGalleryTileState(t, "gauge")
 	gauge.records = []map[string]any{{"value": "6.4"}}
 	gaugeLines := renderMeterTile(gauge, 12, 4, true)
-	if len(gaugeLines) < 3 || !strings.Contains(ansi.Strip(gaugeLines[2]), "█") {
+	if len(gaugeLines) < 3 || !strings.Contains(ansi.Strip(gaugeLines[1]), "█") {
 		t.Errorf("positive 6.4%% gauge value has no filled cell: %q", gaugeLines)
 	}
 

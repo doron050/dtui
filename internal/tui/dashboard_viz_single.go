@@ -219,13 +219,7 @@ func renderMeterTile(st *tileRenderState, width, maxLines int, gauge bool) []str
 	if maxVal <= minVal {
 		maxVal = minVal + 1
 	}
-	barW := width - 2
-	if barW < 10 {
-		barW = 10
-	}
-	if barW > 40 {
-		barW = 40
-	}
+	barW := max(1, min(80, width-2))
 	valLine := theme.Number.Render(formatted)
 	if cls, ok := evalFieldThreshold(field, val, vs.Thresholds); ok {
 		valLine = dashboardClass(cls, formatted)
@@ -247,12 +241,13 @@ func renderMeterTile(st *tileRenderState, width, maxLines int, gauge bool) []str
 		valueLine += "  " + theme.Dim.Render(catalog.SafeText(label))
 	}
 	out := []string{valueLine}
-	if gauge {
-		out = append(out, " "+theme.Dim.Render("◜"+strings.Repeat("─", max(1, barW-2))+"◝"))
-	}
 	out = append(out, " "+renderDashboardGradientBar(val-minVal, maxVal-minVal, barW))
-	if gauge {
-		out = append(out, " "+theme.Dim.Render(catalog.FormatDashboardNumber(minVal, uo)+" "+strings.Repeat(" ", max(1, barW-12))+catalog.FormatDashboardNumber(maxVal, uo)))
+	if gauge && len(out) < maxLines {
+		minText := catalog.FormatDashboardNumber(minVal, uo)
+		maxText := ansi.Truncate(catalog.FormatDashboardNumber(maxVal, uo), max(1, barW-2), "…")
+		minWidth := max(1, barW-ansi.StringWidth(maxText)-1)
+		minText = padRight(ansi.Truncate(minText, minWidth, "…"), minWidth)
+		out = append(out, " "+theme.Dim.Render(minText+" "+maxText))
 	}
 	return clampLines(out, maxLines)
 }

@@ -19,7 +19,7 @@ func TestDashboardRendererFamilies(t *testing.T) {
 		{"4", []string{"▲", "%"}},
 		{"5", []string{"104"}},
 		{"6", []string{"64"}},
-		{"8", []string{"◜", "◝"}},
+		{"8", []string{"of 100 %"}},
 		{"9", []string{}},
 		{"10", []string{}},
 		{"11", []string{}},

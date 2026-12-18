@@ -103,9 +103,6 @@ func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catal
 		}
 	}
 	limit := maxLines
-	if !zoomed {
-		limit = min(limit, 8)
-	}
 	if len(items) > limit {
 		items = items[:max(1, limit-1)]
 	}
@@ -183,11 +180,14 @@ func renderCategoricalBars(items []dashboardCategory, fields []string, cfg catal
 }
 
 func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg catalog.DashboardCategoricalChartCfg, vs catalog.DashboardVizSettings, width, maxLines int, zoomed bool) []string {
-	chartH := max(2, min(7, maxLines-2))
-	if !zoomed {
-		chartH = min(chartH, 5)
+	if len(items) == 0 || len(fields) == 0 || maxLines < 1 {
+		return nil
 	}
 	stacked := strings.EqualFold(cfg.GroupMode, "stacked") && len(fields) > 1
+	barsPerGroup := len(fields)
+	if stacked {
+		barsPerGroup = 1
+	}
 	maxValue := 0.0
 	for _, item := range items {
 		if stacked {
@@ -202,20 +202,30 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 			}
 		}
 	}
+	maxItems := max(1, (width-1)/(barsPerGroup+1))
+	if len(items) > maxItems {
+		items = items[:maxItems]
+	}
 	if maxValue == 0 {
 		maxValue = 1
 	}
-	if len(items) > width/4 {
-		items = items[:max(1, width/4)]
+	footerLines := 1
+	if cfg.CategoryAxisLabel != "" {
+		footerLines++
 	}
-	groupWidth := len(items) * len(fields)
-	if stacked {
-		groupWidth = len(items)
+	if cfg.ValueAxisLabel != "" {
+		footerLines++
 	}
-	cellW := max(1, min(3, (width-2)/max(1, groupWidth)))
+	if len(fields) > 1 {
+		footerLines++
+	}
+	chartH := max(1, maxLines-footerLines)
+	groupGaps := max(0, len(items)-1)
+	availableBarWidth := max(1, width-1-groupGaps)
+	barW := min(12, max(1, availableBarWidth/(len(items)*barsPerGroup)))
+	groupWidth := barW * barsPerGroup
 	var out []string
 	for rowIndex := range chartH {
-		row := chartH - rowIndex
 		var line strings.Builder
 		line.WriteString(" ")
 		for i, item := range items {
@@ -224,11 +234,16 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 				for _, value := range item.values {
 					total += math.Max(0, value)
 				}
-				glyph, seriesIdx := " ", 0
 				height := dashboardScaledCells(total, maxValue, chartH)
-				if height >= row {
-					position := float64(row-1) / float64(chartH) * maxValue
+				topRow := chartH - height
+				valueText := catalog.FormatDashboardNumber(total, findUnitOverride(vs.UnitsOverrides, fields[0]))
+				switch {
+				case rowIndex == topRow-1 && ansi.StringWidth(valueText) <= groupWidth:
+					line.WriteString(theme.Number.Render(dashboardCenterText(valueText, groupWidth)))
+				case rowIndex >= topRow:
+					position := float64(chartH-1-rowIndex) / float64(chartH) * maxValue
 					cumulative := 0.0
+					seriesIdx := 0
 					for j, value := range item.values {
 						cumulative += math.Max(0, value)
 						if position < cumulative {
@@ -236,17 +251,23 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 							break
 						}
 					}
-					glyph = "█"
+					line.WriteString(theme.SeriesAt(seriesIdx).Render(strings.Repeat("█", groupWidth)))
+				default:
+					line.WriteString(strings.Repeat(" ", groupWidth))
 				}
-				line.WriteString(theme.SeriesAt(seriesIdx).Render(strings.Repeat(glyph, cellW)))
 			} else {
 				for j, value := range item.values {
 					height := dashboardScaledCells(value, maxValue, chartH)
-					glyph := " "
-					if height >= row {
-						glyph = "█"
+					topRow := chartH - height
+					valueText := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, fields[j]))
+					switch {
+					case rowIndex == topRow-1 && ansi.StringWidth(valueText) <= barW:
+						line.WriteString(theme.Number.Render(dashboardCenterText(valueText, barW)))
+					case rowIndex >= topRow:
+						line.WriteString(theme.SeriesAt(j).Render(strings.Repeat("█", barW)))
+					default:
+						line.WriteString(strings.Repeat(" ", barW))
 					}
-					line.WriteString(theme.SeriesAt(j).Render(strings.Repeat(glyph, cellW)))
 				}
 			}
 			if i < len(items)-1 {
@@ -257,7 +278,7 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 	}
 	labels := make([]string, len(items))
 	for i, item := range items {
-		labels[i] = ansi.Truncate(item.label, max(1, cellW*len(fields)), "…")
+		labels[i] = padRight(ansi.Truncate(item.label, groupWidth, "…"), groupWidth)
 	}
 	out = append(out, " "+strings.Join(labels, " "))
 	if cfg.CategoryAxisLabel != "" {
@@ -266,7 +287,17 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 	if len(fields) > 1 {
 		out = append(out, dashboardSeriesLegend(fields, width))
 	}
+	if cfg.ValueAxisLabel != "" {
+		out = append(out, " "+theme.Dim.Render(catalog.SafeText(cfg.ValueAxisLabel)))
+	}
 	return clampLines(out, maxLines)
+}
+
+func dashboardCenterText(text string, width int) string {
+	text = ansi.Truncate(text, width, "…")
+	gap := max(0, width-ansi.StringWidth(text))
+	left := gap / 2
+	return strings.Repeat(" ", left) + text + strings.Repeat(" ", gap-left)
 }
 
 func dashboardSeriesLegend(fields []string, width int) string {
@@ -277,16 +308,17 @@ func dashboardSeriesLegend(fields []string, width int) string {
 	return ansi.Truncate(" "+strings.Join(parts, "  "), width, "…")
 }
 
+type dashboardPieSlice struct {
+	label string
+	value float64
+}
+
 func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool) []string {
 	catCol, valCol := pickCategoryValueCols(st.records)
 	if len(st.records) == 0 || valCol == "" {
 		return renderTableTile(st, width, maxLines, zoomed)
 	}
-	type slice struct {
-		label string
-		value float64
-	}
-	items := make([]slice, 0, len(st.records))
+	items := make([]dashboardPieSlice, 0, len(st.records))
 	total := 0.0
 	for _, rec := range st.records {
 		value, ok := catalog.FloatValue(rec[valCol])
@@ -297,7 +329,7 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 		if catCol != "" {
 			label = catalog.SafeText(catalog.FormatValue(rec[catCol]))
 		}
-		items = append(items, slice{label: label, value: value})
+		items = append(items, dashboardPieSlice{label: label, value: value})
 		total += value
 	}
 	if len(items) == 0 {
@@ -318,7 +350,7 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 	}
 	threshold := cfg.GroupingThresholdValue
 	if threshold > 0 {
-		var kept []slice
+		var kept []dashboardPieSlice
 		other := 0.0
 		for i, item := range items {
 			group := false
@@ -334,45 +366,12 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 			}
 		}
 		if other > 0 {
-			kept = append(kept, slice{label: "Other", value: other})
+			kept = append(kept, dashboardPieSlice{label: "Other", value: other})
 		}
 		items = kept
 	}
-	barW := max(6, min(60, width-4))
-	widths := make([]int, len(items))
-	widthTotal := 0
-	for i, item := range items {
-		widths[i] = max(0, min(barW, int(math.Round(item.value/total*float64(barW)))))
-		if item.value > 0 && widths[i] == 0 && barW >= len(items) {
-			widths[i] = 1
-		}
-		widthTotal += widths[i]
-	}
-	for range len(widths) * barW {
-		if widthTotal <= barW {
-			break
-		}
-		largest := -1
-		for i, width := range widths {
-			if width > 0 && (largest < 0 || width > widths[largest]) {
-				largest = i
-			}
-		}
-		if largest < 0 {
-			break
-		}
-		widths[largest]--
-		widthTotal--
-	}
-	if widthTotal < barW {
-		largest := 0
-		for i := 1; i < len(items); i++ {
-			if items[i].value > items[largest].value {
-				largest = i
-			}
-		}
-		widths[largest] += barW - widthTotal
-	}
+	barW := max(1, min(80, width-2))
+	widths := dashboardPieSliceWidths(items, total, barW)
 	var bar strings.Builder
 	patterns := []string{"█", "▓", "▒", "░"}
 	for i := range items {
@@ -405,6 +404,75 @@ func renderPieTile(st *tileRenderState, width, maxLines int, zoomed, donut bool)
 	return clampLines(out, maxLines)
 }
 
+func dashboardPieSliceWidths(items []dashboardPieSlice, total float64, width int) []int {
+	widths := make([]int, len(items))
+	if len(items) == 0 || total <= 0 || width <= 0 {
+		return widths
+	}
+	positive := 0
+	for _, item := range items {
+		if item.value > 0 {
+			positive++
+		}
+	}
+	minimum := make([]int, len(items))
+	if positive <= width {
+		for i, item := range items {
+			if item.value > 0 {
+				minimum[i] = 1
+			}
+		}
+	}
+	exact := make([]float64, len(items))
+	assigned := 0
+	for i, item := range items {
+		exact[i] = item.value / total * float64(width)
+		widths[i] = max(minimum[i], int(math.Floor(exact[i])))
+		assigned += widths[i]
+	}
+	for assigned > width {
+		candidate := -1
+		largestExcess := math.Inf(-1)
+		for i := range widths {
+			if widths[i] <= minimum[i] {
+				continue
+			}
+			excess := float64(widths[i]) - exact[i]
+			if candidate < 0 || excess > largestExcess {
+				candidate = i
+				largestExcess = excess
+			}
+		}
+		if candidate < 0 {
+			break
+		}
+		widths[candidate]--
+		assigned--
+	}
+	used := make([]bool, len(items))
+	for assigned < width {
+		candidate := -1
+		largestRemainder := math.Inf(-1)
+		for i, item := range items {
+			if item.value <= 0 || used[i] {
+				continue
+			}
+			remainder := exact[i] - math.Floor(exact[i])
+			if candidate < 0 || remainder > largestRemainder {
+				candidate = i
+				largestRemainder = remainder
+			}
+		}
+		if candidate < 0 {
+			break
+		}
+		widths[candidate]++
+		used[candidate] = true
+		assigned++
+	}
+	return widths
+}
+
 func renderTopListTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	catCol, valCol := pickCategoryValueCols(st.records)
 	if valCol == "" {
@@ -435,9 +503,6 @@ func renderTopListTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].value > items[j].value })
 	limit := maxLines
-	if !zoomed {
-		limit = min(limit, 8)
-	}
 	if len(items) > limit {
 		items = items[:limit]
 	}
@@ -553,8 +618,9 @@ func renderHoneycombTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 				}
 			}
 			valueText := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, valueField))
-			valueW := min(8, max(4, cellW/3))
-			labelW := max(1, cellW-valueW-4)
+			markerW := ansi.StringWidth("⬢")
+			valueW := min(ansi.StringWidth(valueText), max(1, cellW-markerW-1))
+			labelW := max(1, cellW-markerW-1-valueW)
 			cell := "⬢" + ansi.Truncate(label, labelW, "…") + " " +
 				ansi.Truncate(valueText, valueW, "…")
 			line.WriteString(padRight(dashboardClass(cls, cell), cellW))
@@ -613,9 +679,6 @@ func renderCategoricalTile(st *tileRenderState, width, maxLines int, zoomed, sho
 	}
 
 	limit := maxLines
-	if !zoomed && limit > 8 {
-		limit = 8
-	}
 	omitted := 0
 	if len(items) > limit {
 		if limit > 1 {
