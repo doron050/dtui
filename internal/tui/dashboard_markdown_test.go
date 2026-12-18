@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -511,6 +512,9 @@ func TestDashboardMarkdownResultRejectsOutOfRangeTileIndices(t *testing.T) {
 			tileIndex:          index,
 		})
 	}
+	if v.markdownInFlight != 0 {
+		t.Fatalf("untracked render results changed the in-flight count: %d", v.markdownInFlight)
+	}
 	if st.mdCaches[0].valid {
 		t.Fatal("out-of-range markdown result was cached")
 	}
@@ -612,6 +616,237 @@ func TestDashboardMarkdownResultDoesNotResumeInactiveGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSuspendedDashboardDoesNotDrainMarkdownOnDataMessage(t *testing.T) {
+	initialSpinner := theme.Spin()
+	t.Cleanup(func() {
+		for theme.Spin() != initialSpinner {
+			theme.Tick()
+		}
+	})
+
+	v := newMarkdownDashboardViewForTest(t, 3)
+	a := &app{
+		ds:     v.ds,
+		stack:  []viewModel{newHomeView(v.ds, v.tf), v},
+		width:  80,
+		height: 24,
+	}
+	_ = v.View(80, 24)
+	_, renderCmd := a.Update(spinnerTickMsg{})
+	if got := len(v.tiles[0].mdInFlight) + len(v.tiles[1].mdInFlight); got != 2 {
+		t.Fatalf("renders in flight before navigation = %d, want 2", got)
+	}
+	pending := v.tiles[2].mdPending[0]
+	if pending == nil {
+		t.Fatal("the third Markdown tile did not remain pending behind the render limit")
+	}
+
+	_, escCmd := a.Update(key("esc"))
+	if escCmd != nil {
+		t.Fatal("leaving the dashboard returned a command")
+	}
+	if !v.suspended {
+		t.Fatal("Escape did not suspend the dashboard")
+	}
+
+	driveGalleryAppCmd(a, renderCmd)
+	if v.markdownInFlight != 0 {
+		t.Fatalf("completed suspended renders left view-level bookkeeping at %d", v.markdownInFlight)
+	}
+	for index, st := range v.tiles {
+		if len(st.mdInFlight) != 0 {
+			t.Errorf("tile %d retained in-flight Markdown work: %+v", index, st.mdInFlight)
+		}
+		if index < 2 && !st.mdCaches[0].valid {
+			t.Errorf("tile %d did not warm its Markdown cache while suspended", index)
+		}
+	}
+
+	cmd := a.dispatch(dataMsg{seq: v.seq, owner: &homeView{}})
+	if cmd != nil {
+		t.Fatal("unrelated data message returned a command for the suspended dashboard")
+	}
+	if !v.suspended {
+		t.Fatal("unrelated data message resumed the dashboard")
+	}
+	if v.markdownInFlight != 0 {
+		t.Fatalf("unrelated data started Markdown renders: %d in flight", v.markdownInFlight)
+	}
+	for index, st := range v.tiles {
+		if len(st.mdInFlight) != 0 {
+			t.Errorf("tile %d started Markdown work after unrelated data: in-flight=%v",
+				index, st.mdInFlight)
+		}
+		if index == 2 && st.mdPending[0] != pending {
+			t.Errorf("suspended dashboard drained the remaining pending job: got %v, want %v",
+				st.mdPending[0], pending)
+		}
+		if index < 2 && (st.mdPending[0] != nil || st.mdPending[1] != nil) {
+			t.Errorf("tile %d scheduled Markdown work after unrelated data: pending=%v",
+				index, st.mdPending)
+		}
+	}
+}
+
+func TestDashboardMarkdownRenderPanicFallsBackAndFreesSlot(t *testing.T) {
+	originalRenderer := renderMarkdownForTile
+	renderMarkdownForTile = func(string, int, string) (string, error) {
+		panic("synthetic renderer panic")
+	}
+	t.Cleanup(func() {
+		renderMarkdownForTile = originalRenderer
+	})
+
+	v := newMarkdownDashboardViewForTest(t, 1)
+	a := &app{ds: v.ds, stack: []viewModel{v}}
+	v.View(80, 24)
+	cmd := v.Update(spinnerTickMsg{})
+	if len(v.tiles[0].mdInFlight) != 1 {
+		t.Fatalf("renderer was not in flight before panic: %+v", v.tiles[0].mdInFlight)
+	}
+	driveGalleryAppCmd(a, cmd)
+
+	st := v.tiles[0]
+	if len(st.mdInFlight) != 0 {
+		t.Fatalf("panic did not free the tile's render slot: %+v", st.mdInFlight)
+	}
+	if v.markdownInFlight != 0 {
+		t.Fatalf("panic did not free the view's render slot: %d", v.markdownInFlight)
+	}
+	if !st.mdCaches[0].valid ||
+		!strings.Contains(st.mdCaches[0].rendered, "synthetic-markdown-output-1") {
+		t.Fatalf("panic fallback was not cached as plain text: %+v", st.mdCaches[0])
+	}
+	want := wrap(catalog.SafeText(st.mdRequested[0].input), st.mdRequested[0].width)
+	if st.mdCaches[0].rendered != want {
+		t.Fatalf("panic cache = %q, want plain-text fallback %q", st.mdCaches[0].rendered, want)
+	}
+	if a.top() != v {
+		t.Fatal("app stopped routing messages to the dashboard after a renderer panic")
+	}
+	if _, cmd := a.Update(statusMsg{text: "synthetic app remains alive"}); cmd != nil {
+		t.Fatalf("app returned an unexpected command after the panic: %v", cmd)
+	}
+}
+
+func TestDashboardMarkdownInFlightCountSurvivesDocumentReplacement(t *testing.T) {
+	v := newMarkdownDashboardViewForTest(t, 3)
+	_ = v.View(80, 24)
+	oldRenderCmd := v.finishUpdate(nil)
+	if v.markdownInFlight != maxConcurrentMarkdownRenders {
+		t.Fatalf("initial in-flight Markdown renders = %d, want %d",
+			v.markdownInFlight, maxConcurrentMarkdownRenders)
+	}
+	oldGeneration := v.documentGeneration
+
+	tiles := make(map[string]any, 3)
+	layouts := make(map[string]any, 3)
+	for index := 1; index <= 3; index++ {
+		id := fmt.Sprint(index)
+		tiles[id] = map[string]any{
+			"type": "markdown", "title": "Synthetic replacement",
+			"content": "replacement-markdown-" + id,
+		}
+		layouts[id] = map[string]any{"x": 0, "y": index - 1, "w": 24, "h": 1}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"version": 21,
+		"tiles":   tiles,
+		"layouts": layouts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = v.loadDocument()
+	reloadCmd := v.Update(dataMsg{
+		owner: dashDocOwner{v: v},
+		seq:   v.seq,
+		records: []map[string]any{{
+			"id": v.id, "name": v.name, "content": string(raw),
+		}},
+	})
+	if v.documentGeneration <= oldGeneration {
+		t.Fatalf("document generation after reload = %d, want greater than %d",
+			v.documentGeneration, oldGeneration)
+	}
+	if v.docErr != nil || len(v.tiles) != 3 || !v.hasMarkdownTiles {
+		t.Fatalf("document reload did not build three Markdown tiles: err=%v tiles=%d hasMarkdown=%t",
+			v.docErr, len(v.tiles), v.hasMarkdownTiles)
+	}
+	if reloadCmd != nil {
+		t.Fatal("document replacement dispatched new renders while both old renders were in flight")
+	}
+	if v.markdownInFlight != maxConcurrentMarkdownRenders || !v.Busy() {
+		t.Fatalf("replaced dashboard lost old in-flight accounting: count=%d busy=%t",
+			v.markdownInFlight, v.Busy())
+	}
+
+	oldResults := markdownRenderMessagesForTest(t, oldRenderCmd)
+	if len(oldResults) != maxConcurrentMarkdownRenders {
+		t.Fatalf("completed old render results = %d, want %d", len(oldResults), maxConcurrentMarkdownRenders)
+	}
+	if v.markdownInFlight != maxConcurrentMarkdownRenders {
+		t.Fatalf("render execution changed bookkeeping before results were handled: %d",
+			v.markdownInFlight)
+	}
+	a := &app{ds: v.ds, stack: []viewModel{v}}
+	next := a.dispatch(oldResults[0])
+	if next == nil {
+		t.Fatal("returning one old render did not free a slot for the replacement document")
+	}
+	if v.markdownInFlight != maxConcurrentMarkdownRenders {
+		t.Fatalf("replacement dispatch exceeded or underused the render limit: %d",
+			v.markdownInFlight)
+	}
+}
+
+func TestDashboardMarkdownPrimingSkipsNonMarkdownTiles(t *testing.T) {
+	t.Run("markdown-free dashboard", func(t *testing.T) {
+		v := newDashboardView(&dataSource{}, "dashboard-synthetic-no-markdown", "Synthetic", nil, catalog.DefaultTimeframe)
+		v.doc = syntheticDashboardDoc(t, 2)
+		v.buildTiles()
+		v.width, v.height = 80, 24
+		if v.hasMarkdownTiles {
+			t.Fatal("data-only dashboard was marked as containing Markdown")
+		}
+		if cmd := v.finishUpdate(nil); cmd != nil {
+			t.Fatal("data-only dashboard returned a Markdown command")
+		}
+		if v.tileRangeCache.valid {
+			t.Fatal("data-only dashboard primed its tile-range cache")
+		}
+	})
+
+	t.Run("zoom focused on data tile", func(t *testing.T) {
+		doc := syntheticDashboardDoc(t, 2)
+		markdown := doc.Tiles["2"]
+		markdown.Type = "markdown"
+		markdown.Content = "Synthetic markdown not in focus."
+		doc.Tiles["2"] = markdown
+		v := newDashboardView(&dataSource{}, "dashboard-synthetic-mixed-tiles", "Synthetic", nil, catalog.DefaultTimeframe)
+		v.doc = doc
+		v.buildTiles()
+		v.width, v.height = 80, 24
+		v.zoomed = true
+		v.focus = 0
+		v.zoomScroll = 99
+		if !v.hasMarkdownTiles {
+			t.Fatal("mixed dashboard was not marked as containing Markdown")
+		}
+
+		v.primeMarkdownJobsForCurrentScreen()
+		if v.zoomScroll != 99 {
+			t.Fatalf("priming changed zoom scroll for a data tile: %d", v.zoomScroll)
+		}
+		for index, st := range v.tiles {
+			if st.mdRequested != ([2]markdownRenderCacheKey{}) || st.mdPending[0] != nil || st.mdPending[1] != nil {
+				t.Errorf("priming requested Markdown work for tile %d: requested=%+v pending=%v",
+					index, st.mdRequested, st.mdPending)
+			}
+		}
+	})
 }
 
 func TestDashboardMarkdownFinishUpdateUsesViewCacheKeys(t *testing.T) {
@@ -993,11 +1228,7 @@ func newMarkdownDashboardViewForTest(t *testing.T, tileCount int) *dashboardView
 }
 
 func markdownInFlightCount(v *dashboardView) int {
-	count := 0
-	for _, st := range v.tiles {
-		count += len(st.mdInFlight)
-	}
-	return count
+	return v.markdownInFlight
 }
 
 func driveMarkdownRenderCommandsForTest(t *testing.T, v *dashboardView, commands ...tea.Cmd) []int {
@@ -1101,6 +1332,7 @@ func newMarkdownTileTestView(st *tileRenderState, zoomed bool) *dashboardView {
 	v.documentGeneration = 1
 	v.markdownStyle = glamourMarkdownStyle()
 	v.tiles = []*tileRenderState{st}
+	v.hasMarkdownTiles = st.entry.Tile.Type == "markdown"
 	v.focus = 0
 	v.zoomed = zoomed
 	st.markdownStyle = v.markdownStyle

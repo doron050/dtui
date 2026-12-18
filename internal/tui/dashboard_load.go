@@ -199,6 +199,7 @@ func (v *dashboardView) buildTiles() {
 	rows := v.doc.LayoutRows()
 	v.tileSetGeneration++
 	v.tiles = nil
+	v.hasMarkdownTiles = false
 	v.tileRanges = nil
 	v.tileRangeCache.valid = false
 	v.tileQueriesPrepared = false
@@ -207,6 +208,9 @@ func (v *dashboardView) buildTiles() {
 		idxs := make([]int, 0, len(row))
 		for _, entry := range row {
 			idx := len(v.tiles)
+			if entry.Tile.Type == "markdown" {
+				v.hasMarkdownTiles = true
+			}
 			v.tiles = append(v.tiles, &tileRenderState{
 				entry:         entry,
 				markdownStyle: v.markdownStyle,

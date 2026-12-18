@@ -73,14 +73,20 @@ func (v *dashboardView) View(width, height int) string {
 }
 
 func (v *dashboardView) primeMarkdownJobsForCurrentScreen() {
-	if v.width <= 0 || v.height <= 0 {
+	if !v.hasMarkdownTiles || v.width <= 0 || v.height <= 0 {
+		return
+	}
+	if v.zoomed {
+		st := v.focusedTile()
+		if st == nil || st.entry.Tile.Type != "markdown" {
+			return
+		}
+	}
+	if v.docLoading || v.docErr != nil || v.varMode != varPickerOff || len(v.tiles) == 0 {
 		return
 	}
 	width, height := max(20, v.width), max(4, v.height)
 	_, _, _, headerLines := v.renderChrome(width)
-	if v.docLoading || v.docErr != nil || v.varMode != varPickerOff || len(v.tiles) == 0 {
-		return
-	}
 	bodyH := max(2, height-headerLines)
 	if v.zoomed {
 		v.renderZoomedTile(width, bodyH)

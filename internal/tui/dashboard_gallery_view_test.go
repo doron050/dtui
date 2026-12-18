@@ -380,6 +380,7 @@ func TestDashboardZoomScrollReachesLastTableRowAndMarkdownParagraph(t *testing.T
 		},
 	}
 	v.tiles[0] = markdown
+	v.hasMarkdownTiles = true
 	v.zoomScroll = 0
 	v.documentGeneration = 1
 	v.markdownStyle = glamourMarkdownStyle()

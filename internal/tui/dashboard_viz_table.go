@@ -25,6 +25,8 @@ const (
 	maxConcurrentMarkdownRenders = 2
 )
 
+var renderMarkdownForTile = renderGlamourMarkdown
+
 func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	original := st.entry.Tile.Content
 	raw := strings.TrimSpace(original)
@@ -72,9 +74,10 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 }
 
 func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
-	inFlight := 0
+	if !v.hasMarkdownTiles {
+		return nil
+	}
 	for tileIndex, st := range v.tiles {
-		inFlight += len(st.mdInFlight)
 		for cacheIndex, pending := range st.mdPending {
 			if pending == nil {
 				continue
@@ -90,7 +93,7 @@ func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
 			}
 		}
 	}
-	if inFlight >= maxConcurrentMarkdownRenders {
+	if v.markdownInFlight >= maxConcurrentMarkdownRenders {
 		return nil
 	}
 
@@ -102,7 +105,7 @@ func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
 				continue
 			}
 			key := pending.key
-			if inFlight >= maxConcurrentMarkdownRenders {
+			if v.markdownInFlight >= maxConcurrentMarkdownRenders {
 				return tea.Batch(cmds...)
 			}
 			st.mdPending[cacheIndex] = nil
@@ -110,13 +113,22 @@ func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
 				st.mdInFlight = make(map[markdownRenderCacheKey]struct{})
 			}
 			st.mdInFlight[key] = struct{}{}
-			inFlight++
+			v.markdownInFlight++
 			state := st
 			generation := v.documentGeneration
 			index := tileIndex
 			view := v
 			cmds = append(cmds, func() tea.Msg {
-				output, err := renderGlamourMarkdown(key.input, key.width, key.style)
+				var output string
+				var renderErr error
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							renderErr = fmt.Errorf("markdown render panicked: %v", recovered)
+						}
+					}()
+					output, renderErr = renderMarkdownForTile(key.input, key.width, key.style)
+				}()
 				return markdownRenderMsg{
 					view:               view,
 					documentGeneration: generation,
@@ -124,7 +136,7 @@ func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
 					state:              state,
 					key:                key,
 					output:             output,
-					err:                err,
+					err:                renderErr,
 				}
 			})
 		}
@@ -154,6 +166,9 @@ func (v *dashboardView) markdownDispatchOrder() []int {
 }
 
 func (v *dashboardView) handleMarkdownRender(msg markdownRenderMsg) {
+	if msg.view == v && v.markdownInFlight > 0 {
+		v.markdownInFlight--
+	}
 	if msg.state != nil {
 		delete(msg.state.mdInFlight, msg.key)
 	}

@@ -86,12 +86,14 @@ type dashboardView struct {
 	blockedVars  map[string]string
 
 	tiles               []*tileRenderState
+	hasMarkdownTiles    bool
 	rowIndices          [][]int // visual layout rows -> indices into tiles
 	tileRanges          []dashboardLineRange
 	tileSetGeneration   uint64
 	tileRangeCache      dashboardViewportCache
 	tileQueue           []int
 	inFlight            int
+	markdownInFlight    int
 	variableQueriesRun  int
 	tileQueriesPrepared bool
 
@@ -218,7 +220,7 @@ func (v *dashboardView) SetTimeframe(tf catalog.Timeframe) tea.Cmd {
 }
 
 func (v *dashboardView) Busy() bool {
-	if v.docLoading || v.inFlight > 0 || len(v.tileQueue) > 0 {
+	if v.docLoading || v.inFlight > 0 || len(v.tileQueue) > 0 || v.markdownInFlight > 0 {
 		return true
 	}
 	for _, vs := range v.vars {
@@ -227,9 +229,6 @@ func (v *dashboardView) Busy() bool {
 		}
 	}
 	for _, st := range v.tiles {
-		if len(st.mdInFlight) > 0 {
-			return true
-		}
 		for _, job := range st.mdPending {
 			if job != nil {
 				return true
@@ -357,7 +356,7 @@ func (v *dashboardView) Update(msg tea.Msg) tea.Cmd {
 	switch {
 	case v.suspended:
 		if _, ok := msg.(dataMsg); ok {
-			return v.finishUpdate(nil)
+			return nil
 		}
 		v.suspended = false
 		resume := v.resumeGeneration()
@@ -378,7 +377,9 @@ func (v *dashboardView) Update(msg tea.Msg) tea.Cmd {
 }
 
 func (v *dashboardView) finishUpdate(cmd tea.Cmd) tea.Cmd {
-	v.primeMarkdownJobsForCurrentScreen()
+	if v.hasMarkdownTiles {
+		v.primeMarkdownJobsForCurrentScreen()
+	}
 	markdownJobs := v.drainMarkdownJobs()
 	if cmd == nil {
 		return markdownJobs

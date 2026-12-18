@@ -367,6 +367,7 @@ func TestDashboardMarkdownCacheReformatsAtNewWidth(t *testing.T) {
 	st := &tileRenderState{
 		entry: catalog.DashboardTileEntry{
 			Tile: catalog.DashboardTile{
+				Type:    "markdown",
 				Content: "Synthetic markdown content that should be reformatted when the viewport width changes.",
 			},
 		},
