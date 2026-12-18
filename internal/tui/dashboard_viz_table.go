@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -19,7 +20,7 @@ var mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 
 const (
 	minGridMarkdownBytes = 4096
-	maxZoomMarkdownBytes = 64 * 1024
+	maxZoomMarkdownBytes = 16 * 1024
 )
 
 func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
@@ -37,21 +38,34 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	cache := &st.mdCaches[cacheIndex]
 	if !cache.valid || cache.key != key {
 		rendered, err := renderGlamourMarkdown(input, width)
+		var notes []string
 		if err != nil {
 			rendered = wrap(catalog.SafeText(input), width)
+			if errors.Is(err, errMarkdownTooComplex) {
+				notes = append(notes, "shown as plain text (markdown too complex)")
+			}
 		} else {
 			rendered = strings.TrimSpace(rendered)
 		}
 		if zoomed && truncated {
-			kilobytes := (len(original) + 1023) / 1024
-			note := fmt.Sprintf("… markdown truncated (%d KB); press o to open in the browser", kilobytes)
-			if rendered != "" {
-				rendered += "\n"
+			notes = append(notes, fmt.Sprintf(
+				"markdown truncated (showing %d of %d KB); press o for the full tile",
+				markdownKilobytes(len(input)),
+				markdownKilobytes(len(original)),
+			))
+		}
+		lines := strings.Split(rendered, "\n")
+		if len(notes) > 0 {
+			noteLines := make([]string, 0, len(notes))
+			for _, note := range notes {
+				for _, line := range wrapLines(note, width) {
+					noteLines = append(noteLines, theme.Dim.Render(line))
+				}
 			}
-			rendered += theme.Dim.Render(note)
+			lines = append(noteLines, lines...)
 		}
 		cache.key = key
-		cache.rendered = rendered
+		cache.rendered = strings.Join(lines, "\n")
 		cache.valid = true
 	}
 	lines := strings.Split(cache.rendered, "\n")
@@ -65,13 +79,16 @@ func dashboardMarkdownInputLimit(width, maxLines int, zoomed bool) int {
 	if zoomed {
 		return maxZoomMarkdownBytes
 	}
-	width = max(width, 1)
-	maxLines = max(maxLines, 1)
-	maxInt := int(^uint(0) >> 1)
-	if maxLines > maxInt/width/8 {
-		return maxInt
-	}
+	width = min(max(width, 1), 1000)
+	maxLines = min(max(maxLines, 1), 200)
 	return max(minGridMarkdownBytes, maxLines*width*8)
+}
+
+func markdownKilobytes(size int) int {
+	if size == 0 {
+		return 0
+	}
+	return (size-1)/1024 + 1
 }
 
 func truncateDashboardMarkdown(text string, limit int) (string, bool) {
