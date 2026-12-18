@@ -7,6 +7,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -786,7 +787,7 @@ func (a *app) handleKey(msg tea.KeyMsg) tea.Cmd {
 				a.prev = a.stack
 				popped := top
 				suspendDroppedViews([]viewModel{popped}, a.stack[:len(a.stack)-1])
-				a.stack = a.stack[:len(a.stack)-1]
+				a.stack = slices.Clone(a.stack[:len(a.stack)-1])
 				a.notice = queryNotice{} // stale for the view we just left
 				if tf, ok := a.windowBelow[popped]; ok {
 					delete(a.windowBelow, popped)
@@ -1120,7 +1121,7 @@ func (a *app) applyFacetBelow(msg applyFacetMsg) tea.Cmd {
 		}
 		a.prev = a.stack
 		suspendDroppedViews(a.stack[i+1:], a.stack[:i+1])
-		a.stack = a.stack[:i+1]
+		a.stack = slices.Clone(a.stack[:i+1])
 		return tv.addFacet(catalog.Facet{Field: msg.field, Value: msg.value, Tokens: msg.tokens})
 	}
 	return statusErr("no list view beneath to facet")
