@@ -345,7 +345,7 @@ func (v *dashboardView) renderTileCard(idx, cardW int, zoomed bool) string {
 		if innerW >= 18 {
 			meta = fmt.Sprintf(" %d", len(st.records))
 		}
-		if st.notices > 0 {
+		if _, ok := noticeFor(st.queryNotices); ok {
 			meta += " ⚠"
 		}
 	}

@@ -241,6 +241,48 @@ func TestDashboardUnsupportedDocumentVersionShowsNotice(t *testing.T) {
 	}
 }
 
+func TestDashboardQueryNoticesRenderOnlyWhenActionable(t *testing.T) {
+	makeTile := func(notices []exec.QueryNotification) *tileRenderState {
+		return &tileRenderState{
+			entry: catalog.DashboardTileEntry{
+				ID: "synthetic-query-notice",
+				Tile: catalog.DashboardTile{
+					Type: "data", Title: "Synthetic rows", Visualization: "table",
+				},
+			},
+			records:      []map[string]any{{"synthetic_status": "synthetic-ready"}},
+			queryNotices: notices,
+			hasLoaded:    true,
+			notices:      len(notices),
+		}
+	}
+
+	infoTile := makeTile([]exec.QueryNotification{{
+		Severity: "INFO", NotificationType: "SCAN_LIMIT_GBYTES",
+	}})
+	infoCard := ansi.Strip((&dashboardView{tiles: []*tileRenderState{infoTile}}).renderTileCard(0, 80, false))
+	if strings.Contains(infoCard, "⚠") {
+		t.Fatalf("INFO-only query notice raised a card warning: %s", infoCard)
+	}
+
+	warningTile := makeTile(scanLimitNotices())
+	v := &dashboardView{tiles: []*tileRenderState{warningTile}, focus: 0, zoomed: true}
+	warningCard := ansi.Strip(v.renderTileCard(0, 80, false))
+	if !strings.Contains(warningCard, "⚠") {
+		t.Fatalf("actionable query notice missing from card: %s", warningCard)
+	}
+	zoom := ansi.Strip(v.renderZoomedTile(100, 30))
+	actionableNotice, ok := noticeFor(warningTile.queryNotices)
+	if !ok {
+		t.Fatal("scan-limit notice was not actionable")
+	}
+	noticeAt := strings.Index(zoom, "⚠ "+actionableNotice.text)
+	rowAt := strings.Index(zoom, "synthetic-ready")
+	if noticeAt < 0 || rowAt < 0 || noticeAt > rowAt {
+		t.Fatalf("zoomed notice should precede its data row:\n%s", zoom)
+	}
+}
+
 func TestDashboardTileMetadataAndClipping(t *testing.T) {
 	v := dashboardGalleryView(t)
 	timeCard := ansi.Strip(v.renderTileCard(mustTileIndex(t, v.doc, "42"), 80, false))

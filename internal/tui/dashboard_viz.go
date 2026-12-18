@@ -117,7 +117,13 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 			}
 			return fitDashboardLines([]string{theme.Dim.Render("∅ no data in timeframe")}, width, maxLines)
 		}
-		return fitDashboardLines(renderDataTile(st, width, maxLines, zoomed), width, maxLines)
+		lines := renderDataTile(st, width, maxLines, zoomed)
+		if zoomed {
+			if notice, ok := noticeFor(st.queryNotices); ok {
+				lines = append([]string{theme.Error.Render("⚠ " + notice.text)}, lines...)
+			}
+		}
+		return fitDashboardLines(lines, width, maxLines)
 	default:
 		return fitDashboardLines([]string{theme.Dim.Render("unsupported tile type: " + catalog.SafeText(st.entry.Tile.Type))}, width, maxLines)
 	}
