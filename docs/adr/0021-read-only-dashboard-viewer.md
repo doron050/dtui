@@ -80,12 +80,15 @@ default. A plain refresh with unchanged scope does not rerun resolved variables.
 
 ### Document schema versions
 
-The viewer supports dashboard document schema versions **19–21**, observed on
-a live tenant. The parser fixture is version **21**. `ParseDashboardDoc`
-remains tolerant: documents with versions outside this range are parsed
-best-effort rather than rejected, and the viewer shows a visible notice that
-the schema is outside the supported range. Per-tile versions such as
-`queryConfig.version` are independent of the document version.
+The viewer supports dashboard document schema versions **19–22**; v22 was
+observed live. The only observed differences in v22 are inside explore-tile
+`queryConfig` (for example, `globalCommands` sort/limit and subquery `rate`),
+which dtui does not read because it executes the generated tile `query`. The
+parser fixture is version **22**. `ParseDashboardDoc` remains tolerant:
+documents with versions outside this range are parsed best-effort rather than
+rejected, and the viewer shows a visible notice that the schema is outside the
+supported range. Per-tile versions such as `queryConfig.version` are
+independent of the document version.
 Tile type, query, input, base-query key, query settings, timeframe, and
 segments, together with document default timeframes and segments, base-query
 keys and queries, and variable key/type/input/multiple/default values are

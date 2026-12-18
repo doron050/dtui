@@ -18,7 +18,7 @@ const DashboardWildcardToken = "3420b2ac-f1cf-4b24-b62d-61ba1ba8ed05*"
 // DashboardGridCols is the width of a Dynatrace dashboard layout grid.
 const DashboardGridCols = 24
 
-const DashboardDocSupportedVersion = 21
+const DashboardDocSupportedVersion = 22
 const dashboardDocMinimumSupportedVersion = 19
 
 // DashboardDoc is the parsed JSON body of a Dynatrace dashboard document

@@ -223,8 +223,13 @@ func TestDashboardSingleValueColorRulesAndViewNavigation(t *testing.T) {
 func TestDashboardUnsupportedDocumentVersionShowsNotice(t *testing.T) {
 	v := dashboardGalleryView(t)
 	v.doc.Version = 22
+	supportedView := ansi.Strip(v.View(100, 30))
+	if strings.Contains(supportedView, "outside the supported version") {
+		t.Fatalf("supported dashboard version shows an unsupported-version notice:\n%s", supportedView)
+	}
+	v.doc.Version = 23
 	view := ansi.Strip(v.View(100, 30))
-	if !strings.Contains(view, "version 22") || !strings.Contains(view, "best-effort") {
+	if !strings.Contains(view, "version 23") || !strings.Contains(view, "best-effort") {
 		t.Fatalf("unsupported dashboard version has no visible notice:\n%s", view)
 	}
 }
