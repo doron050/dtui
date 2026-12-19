@@ -26,6 +26,14 @@ Live Debugger data and update the learnings entry.
 need a new YAML field and a restore path in `applyNamedPreset`. Fix: add
 `lens` to the preset schema if a real preset needs it.
 
+## Raw and record-card zoom eagerly formats off-screen rows
+
+`renderRawTile` serializes the complete record set before wrapping it, and
+`renderRecordCardsTile` formats every field before the viewport is applied.
+Large zoomed results therefore still spend formatting and allocation work on
+off-screen records. Fix: add viewport-aware raw line indexing and per-record
+card formatting while preserving stable scroll bounds.
+
 ## learnings.md is one long file
 
 `docs/dev/learnings.md` is over 1,700 lines, so an agent looking for one fact

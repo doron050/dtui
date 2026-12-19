@@ -47,6 +47,7 @@ type tileRenderState struct {
 	mdPreparedRaw      string
 	mdPreparedText     string
 	mdPreparedLimit    int
+	mdPreparedClipped  bool
 	mdPreparedValid    bool
 	tableVisibleWindow dashboardTableVisibleWindow
 }

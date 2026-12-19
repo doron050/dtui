@@ -38,6 +38,12 @@ const (
 var renderMarkdownForTile = renderGlamourMarkdown
 var dashboardMarkdownImagePreparer = prepareDashboardMarkdownImages
 
+type dashboardMarkdownPreparation struct {
+	text         string
+	clipped      bool
+	bytesVisited int
+}
+
 func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	original := st.entry.Tile.Content
 	raw := strings.TrimSpace(original)
@@ -46,17 +52,22 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	}
 	inputLimit := dashboardMarkdownInputLimit(width, maxLines, zoomed)
 	prepared := st.mdPreparedText
+	preparedClipped := st.mdPreparedClipped
 	if !st.mdPreparedValid || st.mdPreparedRaw != original || st.mdPreparedLimit != inputLimit {
-		prepared = dashboardMarkdownImagePreparer(original, inputLimit)
+		preparation := dashboardMarkdownImagePreparer(original, inputLimit)
+		prepared = preparation.text
+		preparedClipped = preparation.clipped
 		st.mdPreparedRaw = original
 		st.mdPreparedText = prepared
 		st.mdPreparedLimit = inputLimit
+		st.mdPreparedClipped = preparedClipped
 		st.mdPreparedValid = true
 	}
-	input, truncated := truncateDashboardMarkdown(
+	input, truncatedByRenderLimit := truncateDashboardMarkdown(
 		strings.TrimSpace(prepared),
 		inputLimit,
 	)
+	truncated := preparedClipped || truncatedByRenderLimit
 	cacheIndex := 0
 	if zoomed {
 		cacheIndex = 1
@@ -96,9 +107,9 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	return clampLinesWithMore(lines, maxLines)
 }
 
-func prepareDashboardMarkdownImages(markdown string, inputLimit int) string {
+func prepareDashboardMarkdownImages(markdown string, inputLimit int) dashboardMarkdownPreparation {
 	preparedLimit := max(0, inputLimit) + markdownImagePreparationSlackBytes
-	return rewriteDashboardDataURIImages(markdown, preparedLimit)
+	return rewriteDashboardDataURIImagesWithStats(markdown, preparedLimit)
 }
 
 func replaceDashboardDataURIImages(markdown string) string {
@@ -108,31 +119,66 @@ func replaceDashboardDataURIImages(markdown string) string {
 // rewriteDashboardDataURIImages rewrites complete inline images; reference-style
 // images and images with parenthesized titles are intentionally unchanged.
 func rewriteDashboardDataURIImages(markdown string, preparedLimit int) string {
+	return rewriteDashboardDataURIImagesWithStats(markdown, preparedLimit).text
+}
+
+func rewriteDashboardDataURIImagesWithStats(markdown string, preparedLimit int) dashboardMarkdownPreparation {
 	preparedLimit = max(0, preparedLimit)
+	scanLimit := min(len(markdown), preparedLimit)
+	for scanLimit > 0 && scanLimit < len(markdown) && !utf8.RuneStart(markdown[scanLimit]) {
+		scanLimit--
+	}
+	scan := markdown[:scanLimit]
+	preparation := dashboardMarkdownPreparation{clipped: scanLimit < len(markdown)}
 	var out strings.Builder
-	out.Grow(min(len(markdown), preparedLimit))
-	for i := 0; i < len(markdown) && out.Len() != preparedLimit; {
-		if markdown[i] != '!' || i+1 >= len(markdown) || markdown[i+1] != '[' ||
-			dashboardMarkdownEscapedAt(markdown, i) {
-			_, size := utf8.DecodeRuneInString(markdown[i:])
+	out.Grow(min(scanLimit, preparedLimit))
+	i := 0
+	for i < len(scan) {
+		if out.Len() >= preparedLimit {
+			break
+		}
+		if scan[i] != '!' || i+1 >= len(scan) || scan[i+1] != '[' {
+			_, size := utf8.DecodeRuneInString(scan[i:])
 			next := i + size
-			if !appendDashboardMarkdownPrefix(&out, markdown[i:next], preparedLimit) {
+			preparation.bytesVisited += next - i
+			if !appendDashboardMarkdownPrefix(&out, scan[i:next], preparedLimit) {
+				preparation.clipped = true
 				break
 			}
 			i = next
 			continue
 		}
-		end, rawAlt, destination, scannedTo, ok := parseDashboardInlineImage(markdown, i)
+		escaped, backslashesVisited := dashboardMarkdownEscapedAt(scan, i)
+		preparation.bytesVisited += backslashesVisited
+		if escaped {
+			_, size := utf8.DecodeRuneInString(scan[i:])
+			next := i + size
+			preparation.bytesVisited += next - i
+			if !appendDashboardMarkdownPrefix(&out, scan[i:next], preparedLimit) {
+				preparation.clipped = true
+				break
+			}
+			i = next
+			continue
+		}
+		end, rawAlt, destination, scannedTo, ok := parseDashboardInlineImage(scan, i)
+		scannedTo = min(scanLimit, scannedTo)
+		preparation.bytesVisited += scannedTo - i
 		if !ok {
-			scannedTo = min(len(markdown), scannedTo)
-			if !appendDashboardMarkdownPrefix(&out, markdown[i:scannedTo], preparedLimit) {
+			if scannedTo == len(scan) && scanLimit < len(markdown) {
+				preparation.clipped = true
+				break
+			}
+			if !appendDashboardMarkdownPrefix(&out, scan[i:scannedTo], preparedLimit) {
+				preparation.clipped = true
 				break
 			}
 			i = scannedTo
 			continue
 		}
 		if !strings.HasPrefix(strings.ToLower(destination), "data:") {
-			if !appendDashboardMarkdownPrefix(&out, markdown[i:end], preparedLimit) {
+			if !appendDashboardMarkdownPrefix(&out, scan[i:end], preparedLimit) {
+				preparation.clipped = true
 				break
 			}
 			i = end
@@ -145,11 +191,14 @@ func rewriteDashboardDataURIImages(markdown string, preparedLimit int) string {
 			placeholder = "[image: " + alt + "]"
 		}
 		if !appendDashboardMarkdownPrefix(&out, placeholder, preparedLimit) {
+			preparation.clipped = true
 			break
 		}
 		i = end
 	}
-	return out.String()
+	preparation.clipped = preparation.clipped || i < len(scan)
+	preparation.text = out.String()
+	return preparation
 }
 
 func appendDashboardMarkdownPrefix(out *strings.Builder, text string, limit int) bool {
@@ -179,6 +228,10 @@ func parseDashboardInlineImage(markdown string, start int) (int, string, string,
 	for offset := range len(markdown) - altStart {
 		i = altStart + offset
 		furthest = i + 1
+		if (markdown[i] == '\n' || markdown[i] == '\r') &&
+			dashboardMarkdownParagraphBreakAt(markdown, i) {
+			return 0, "", "", furthest, false
+		}
 		if escaped {
 			escaped = false
 			continue
@@ -317,12 +370,23 @@ titleComplete:
 	return i + 1, rawAlt, destination, i + 1, true
 }
 
-func dashboardMarkdownEscapedAt(markdown string, index int) bool {
+func dashboardMarkdownParagraphBreakAt(markdown string, index int) bool {
+	next := index + 1
+	if markdown[index] == '\r' && next < len(markdown) && markdown[next] == '\n' {
+		next++
+	}
+	for next < len(markdown) && (markdown[next] == ' ' || markdown[next] == '\t') {
+		next++
+	}
+	return next < len(markdown) && (markdown[next] == '\n' || markdown[next] == '\r')
+}
+
+func dashboardMarkdownEscapedAt(markdown string, index int) (bool, int) {
 	backslashes := 0
 	for i := index - 1; i >= 0 && markdown[i] == '\\'; i-- {
 		backslashes++
 	}
-	return backslashes%2 == 1
+	return backslashes%2 == 1, backslashes
 }
 
 func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
@@ -452,7 +516,7 @@ func (v *dashboardView) handleMarkdownRender(msg markdownRenderMsg) {
 			notes = append(notes, "shown as plain text (markdown too complex)")
 		}
 	}
-	if msg.key.zoomed && msg.key.truncated {
+	if msg.key.truncated {
 		notes = append(notes, fmt.Sprintf(
 			"markdown truncated (showing %d of %d KB); press o for the full tile",
 			markdownKilobytes(len(msg.key.input)),

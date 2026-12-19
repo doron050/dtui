@@ -1584,9 +1584,12 @@ the user intended.
   image placeholders support complete inline `![alt](destination "title")`
   forms with angle-bracket or balanced-parenthesis destinations and either
   quote style for titles; they are escaped and cached by raw tile content
-  before truncation. Escaped `\![`, reference-style images, and images with
-  parenthesized titles are intentionally unchanged; matching inline syntax
-  inside fenced code blocks is also replaced.
+  before truncation. Preparation bounds both output and source scanning to the
+  render input limit plus 1 KiB; an image whose close is outside that window
+  is clipped and reported rather than scanned farther. Escaped `\![`,
+  reference-style images, and images with parenthesized titles are
+  intentionally unchanged; matching inline syntax inside fenced code blocks
+  is also replaced.
 - **The palette is adaptive with explicit fallbacks.** Every color in
   `internal/tui/theme` is a `lipgloss.CompleteAdaptiveColor`: truecolor hex
   (Catppuccin Mocha/Latte) plus hand-picked ANSI-256 and ANSI-16 fallbacks per

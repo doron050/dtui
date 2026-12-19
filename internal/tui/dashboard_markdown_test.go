@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -331,8 +331,41 @@ func TestDashboardMarkdownZoomTruncationNotice(t *testing.T) {
 	}
 }
 
+func TestDashboardMarkdownPreparationClippingIsNotSilent(t *testing.T) {
+	raw := "intro\n\n" + strings.Repeat(" ", 22*1024) + "\n\nMISSING"
+	for _, zoomed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "grid", true: "zoom"}[zoomed], func(t *testing.T) {
+			st := &tileRenderState{entry: catalog.DashboardTileEntry{
+				ID: "synthetic-markdown-preparation-clipping",
+				Tile: catalog.DashboardTile{
+					Type:    "markdown",
+					Content: raw,
+				},
+			}}
+
+			rendered := ansi.Strip(strings.Join(
+				completeMarkdownTileForTest(t, st, 80, 8, zoomed), "\n",
+			))
+			cacheIndex := 0
+			if zoomed {
+				cacheIndex = 1
+			}
+			if !st.mdCaches[cacheIndex].key.truncated {
+				t.Fatalf("prepared-prefix clipping was not recorded in the cache key: %+v",
+					st.mdCaches[cacheIndex].key)
+			}
+			if !strings.Contains(rendered, "markdown truncated") {
+				t.Fatalf("clipped content has no truncation note:\n%s", rendered)
+			}
+			if !strings.Contains(rendered, "intro") || strings.Contains(rendered, "MISSING") {
+				t.Fatalf("clipped render did not retain only the visible prefix:\n%s", rendered)
+			}
+		})
+	}
+}
+
 func TestDashboardDataURIImagesUseVisiblePlaceholders(t *testing.T) {
-	raw := "# Synthetic report\n\n![Image](data:image/png;base64," + strings.Repeat("A", 200*1024) + ")"
+	raw := "# Synthetic report\n\n![Image](data:image/png;base64," + strings.Repeat("A", 8*1024) + ")"
 	st := &tileRenderState{entry: catalog.DashboardTileEntry{
 		ID: "synthetic-markdown-image",
 		Tile: catalog.DashboardTile{
@@ -349,6 +382,24 @@ func TestDashboardDataURIImagesUseVisiblePlaceholders(t *testing.T) {
 	}
 	if st.mdCaches[1].key.truncated || strings.Contains(st.mdCaches[1].key.input, "base64") {
 		t.Fatalf("data-URI image was not replaced before truncation and caching: %+v", st.mdCaches[1].key)
+	}
+
+	oversized := &tileRenderState{entry: catalog.DashboardTileEntry{
+		ID: "synthetic-markdown-oversized-image",
+		Tile: catalog.DashboardTile{
+			Type: "markdown",
+			Content: "# Synthetic report\n\n![Image](data:image/png;base64," +
+				strings.Repeat("A", 200*1024) + ")",
+		},
+	}}
+	oversizedRendered := ansi.Strip(strings.Join(
+		completeMarkdownTileForTest(t, oversized, 80, 6, true), "\n",
+	))
+	if !oversized.mdCaches[1].key.truncated ||
+		!strings.Contains(oversizedRendered, "markdown truncated") ||
+		strings.Contains(oversized.mdCaches[1].key.input, "base64") {
+		t.Fatalf("image beyond scan bound was not safely reported as clipped: key=%+v\n%s",
+			oversized.mdCaches[1].key, oversizedRendered)
 	}
 
 	tests := []struct {
@@ -478,10 +529,82 @@ func TestDashboardInlineImageParserReportsFurthestScan(t *testing.T) {
 	}
 }
 
+func TestDashboardMalformedImageRecoversAtParagraphBoundary(t *testing.T) {
+	const trailing = "synthetic prose after image"
+	image := "![Image](data:image/png;base64," + strings.Repeat("A", 200*1024) + ")"
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "LF blank line",
+			raw:  "![unfinished alt\n\n" + image + "\n\n" + trailing,
+			want: "![unfinished alt\n\n[image: Image]\n\n" + trailing,
+		},
+		{
+			name: "LF blank line with whitespace",
+			raw:  "![unfinished alt\n \t\n" + image + "\n\n" + trailing,
+			want: "![unfinished alt\n \t\n[image: Image]\n\n" + trailing,
+		},
+		{
+			name: "CRLF blank line with whitespace",
+			raw:  "![unfinished alt\r\n \t\r\n" + image + "\r\n\r\n" + trailing,
+			want: "![unfinished alt\r\n \t\r\n[image: Image]\r\n\r\n" + trailing,
+		},
+		{
+			name: "single newline continues inline alt",
+			raw:  "![alt\ncontinues](data:image/png;base64,abc)",
+			want: "[image: alt continues]",
+		},
+		{
+			name: "single trailing newline is not a paragraph break",
+			raw:  "![unfinished alt\n",
+			want: "![unfinished alt\n",
+		},
+		{
+			name: "paragraph break after continued alt text",
+			raw:  "![unfinished alt\ncontinued text\n\n" + image + "\n\n" + trailing,
+			want: "![unfinished alt\ncontinued text\n\n[image: Image]\n\n" + trailing,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := replaceDashboardDataURIImages(tc.raw); got != tc.want {
+				t.Fatalf("replaceDashboardDataURIImages() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDashboardMarkdownParagraphBreakDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{name: "LF blank line", text: "\n\n", want: true},
+		{name: "LF blank line with spaces and tabs", text: "\n \t\n", want: true},
+		{name: "CRLF blank line", text: "\r\n\r\n", want: true},
+		{name: "CRLF blank line with whitespace", text: "\r\n \t\r\n", want: true},
+		{name: "single LF", text: "\ntext"},
+		{name: "single CRLF", text: "\r\ntext"},
+		{name: "whitespace before text", text: "\n \ttext"},
+		{name: "trailing newline", text: "\n"},
+		{name: "trailing whitespace", text: "\n \t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dashboardMarkdownParagraphBreakAt(tc.text, 0); got != tc.want {
+				t.Fatalf("dashboardMarkdownParagraphBreakAt(%q) = %t, want %t",
+					tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDashboardMarkdownTextAfterLargeDataURIImageSurvivesTruncation(t *testing.T) {
 	const marker = "synthetic text immediately after image"
 	raw := "# Synthetic report\n\n![Image](data:image/png;base64," +
-		strings.Repeat("A", 200*1024) + ")\n\n" + marker + "\n\n" +
+		strings.Repeat("A", 16*1024+512) + ")\n\n" + marker + "\n\n" +
 		strings.Repeat("ordinary paragraph words remain within the zoom budget\n\n", 400)
 	st := &tileRenderState{entry: catalog.DashboardTileEntry{
 		ID: "synthetic-markdown-truncated-image",
@@ -515,9 +638,9 @@ func TestDashboardDataURIImagePreparationCachesByRawMarkdown(t *testing.T) {
 		dashboardMarkdownImagePreparer = originalPreparer
 	})
 	calls := 0
-	dashboardMarkdownImagePreparer = func(raw string, _ int) string {
+	dashboardMarkdownImagePreparer = func(raw string, _ int) dashboardMarkdownPreparation {
 		calls++
-		return replaceDashboardDataURIImages(raw)
+		return dashboardMarkdownPreparation{text: replaceDashboardDataURIImages(raw)}
 	}
 	raw := "# Synthetic\n\n![Image](data:image/png;base64,abc)"
 	st := &tileRenderState{entry: catalog.DashboardTileEntry{
@@ -563,21 +686,14 @@ func TestDashboardMarkdownImagePreparationIsBounded(t *testing.T) {
 	if got := state.mdRequested[1].originalBytes; got != len(raw) {
 		t.Fatalf("reported original byte count = %d, want %d", got, len(raw))
 	}
+	if !state.mdPreparedClipped {
+		t.Fatal("preparation did not record that source bytes were clipped")
+	}
 }
 
-var dashboardMarkdownImagePreparationBenchmarkSink string
-
-func TestDashboardDataURIImagePreparationScalesLinearly(t *testing.T) {
-	measure := func(input string) time.Duration {
-		t.Helper()
-		result := testing.Benchmark(func(b *testing.B) {
-			for range b.N {
-				dashboardMarkdownImagePreparationBenchmarkSink = replaceDashboardDataURIImages(input)
-			}
-		})
-		return time.Duration(result.NsPerOp())
-	}
-
+func TestDashboardDataURIImagePreparationBoundsScannerInput(t *testing.T) {
+	const inputLimit = 16 * 1024
+	scanLimit := inputLimit + markdownImagePreparationSlackBytes
 	for _, tc := range []struct {
 		name      string
 		candidate string
@@ -586,14 +702,124 @@ func TestDashboardDataURIImagePreparationScalesLinearly(t *testing.T) {
 		{name: "balanced", candidate: "![a](data:x("},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			small := measure(repeatedMarkdownCandidate(64<<10, tc.candidate))
-			large := measure(repeatedMarkdownCandidate(1<<20, tc.candidate))
-			t.Logf("preparation %q: 64 KiB=%s, 1 MiB=%s", tc.name, small, large)
-			if large >= 50*time.Millisecond {
-				t.Fatalf("1 MiB malformed image preparation took %s, want under 50ms", large)
+			raw := repeatedMarkdownCandidate(1<<20, tc.candidate)
+			prepared := prepareDashboardMarkdownImages(raw, inputLimit)
+			if !prepared.clipped {
+				t.Fatal("one-megabyte source was not marked clipped")
 			}
-			if large > small*32+time.Millisecond {
-				t.Fatalf("preparation did not scale linearly: 64 KiB=%s, 1 MiB=%s", small, large)
+			if len(prepared.text) > scanLimit {
+				t.Fatalf("prepared %d bytes, want at most %d", len(prepared.text), scanLimit)
+			}
+			if prepared.bytesVisited > scanLimit {
+				t.Fatalf("scanner visited %d bytes, want at most %d", prepared.bytesVisited, scanLimit)
+			}
+			if prepared.bytesVisited != scanLimit {
+				t.Fatalf("scanner visited %d bytes, want exactly the scan bound %d",
+					prepared.bytesVisited, scanLimit)
+			}
+		})
+	}
+
+	raw := strings.Repeat("x", scanLimit-1) + "界tail"
+	prepared := prepareDashboardMarkdownImages(raw, inputLimit)
+	if !utf8.ValidString(prepared.text) {
+		t.Fatal("bounded preparation split a UTF-8 rune")
+	}
+	if len(prepared.text) != scanLimit-1 || prepared.bytesVisited != scanLimit-1 {
+		t.Fatalf("rune-aligned scan = (%d output, %d visited), want %d",
+			len(prepared.text), prepared.bytesVisited, scanLimit-1)
+	}
+}
+
+func TestDashboardMarkdownPreparationHandlesZeroLimit(t *testing.T) {
+	for _, raw := range []string{"", "ordinary text", "\x80x"} {
+		prepared := rewriteDashboardDataURIImagesWithStats(raw, 0)
+		if prepared.text != "" || prepared.bytesVisited != 0 ||
+			prepared.clipped != (raw != "") {
+			t.Errorf("zero-limit preparation of %q = %+v", raw, prepared)
+		}
+	}
+}
+
+func TestDashboardDataURIImagePreparationVisitsLinearly(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		candidate string
+	}{
+		{name: "angle", candidate: "![a](<data:"},
+		{name: "balanced", candidate: "![a](data:x("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, size := range []int{64 << 10, 1 << 20} {
+				input := repeatedMarkdownCandidate(size, tc.candidate)
+				prepared := rewriteDashboardDataURIImagesWithStats(input, len(input))
+				if prepared.bytesVisited > 4*len(input) {
+					t.Errorf("%d-byte malformed input visited %d bytes, want at most %d",
+						len(input), prepared.bytesVisited, 4*len(input))
+				}
+				if prepared.bytesVisited != len(input) {
+					t.Errorf("%d-byte malformed input visited %d bytes, want exactly %d",
+						len(input), prepared.bytesVisited, len(input))
+				}
+
+				prefix := "ordinary prefix "
+				input = prefix + repeatedMarkdownCandidate(size-len(prefix), tc.candidate)
+				prepared = rewriteDashboardDataURIImagesWithStats(input, len(input))
+				if prepared.bytesVisited != len(input) {
+					t.Errorf("prefixed %d-byte malformed input visited %d bytes, want exactly %d",
+						len(input), prepared.bytesVisited, len(input))
+				}
+			}
+		})
+	}
+}
+
+func TestDashboardMarkdownPreparationCountsEscapedScanWork(t *testing.T) {
+	raw := `\![a](data:x)`
+	prepared := rewriteDashboardDataURIImagesWithStats(raw, len(raw))
+	if prepared.text != raw {
+		t.Fatalf("escaped inline image changed from %q to %q", raw, prepared.text)
+	}
+	if prepared.bytesVisited != len(raw)+1 {
+		t.Fatalf("escaped image preparation visited %d bytes, want %d",
+			prepared.bytesVisited, len(raw)+1)
+	}
+}
+
+func TestDashboardMarkdownPreparationStopsAfterOutputCap(t *testing.T) {
+	const rawImage = "![***](data:x)"
+	const placeholder = `[image: \*\*\*]`
+	limit := len(placeholder)
+	raw := rawImage + "![a](<data:unfinished"
+	prepared := rewriteDashboardDataURIImagesWithStats(raw, limit)
+	if prepared.text != placeholder || !prepared.clipped {
+		t.Fatalf("output-cap preparation = %+v, want placeholder and clipped input", prepared)
+	}
+	if prepared.bytesVisited != len(rawImage) {
+		t.Fatalf("scanner visited %d bytes after filling output cap, want %d",
+			prepared.bytesVisited, len(rawImage))
+	}
+}
+
+var dashboardMarkdownImagePreparationBenchmarkSink string
+
+func BenchmarkDashboardDataURIImagePreparation(b *testing.B) {
+	for _, tc := range []struct {
+		name      string
+		candidate string
+	}{
+		{name: "angle", candidate: "![a](<data:"},
+		{name: "balanced", candidate: "![a](data:x("},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for _, size := range []int{64 << 10, 1 << 20} {
+				input := repeatedMarkdownCandidate(size, tc.candidate)
+				b.Run(fmt.Sprintf("%d", size), func(b *testing.B) {
+					b.SetBytes(int64(len(input)))
+					for b.Loop() {
+						dashboardMarkdownImagePreparationBenchmarkSink = replaceDashboardDataURIImages(input)
+					}
+				})
 			}
 		})
 	}

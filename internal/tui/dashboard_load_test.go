@@ -242,7 +242,7 @@ func TestDashboardMarkdownAsyncFallbackCoversLoadPath(t *testing.T) {
 			"1": map[string]any{"type": "markdown", "title": "Synthetic nested markdown",
 				"content": strings.Repeat("> ", 128) + "synthetic"},
 			"2": map[string]any{"type": "markdown", "title": "Synthetic data URI",
-				"content": "![synthetic](data:image/png;base64," + strings.Repeat("A", 200*1024) + ")"},
+				"content": "![synthetic](data:image/png;base64," + strings.Repeat("A", 2*1024) + ")"},
 			"3": map[string]any{"type": "markdown", "title": "Synthetic token",
 				"content": strings.Repeat("x", 200*1024)},
 			"4": map[string]any{"type": "markdown", "title": "Synthetic repeated quotes",
