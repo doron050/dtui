@@ -116,16 +116,142 @@ func TestDashboardScrollableZoomReachesRowsBeyondTwoHundred(t *testing.T) {
 	}
 }
 
+type dashboardCountedTableValue struct {
+	value    string
+	calls    *int
+	rowCalls map[string]int
+}
+
+func (value dashboardCountedTableValue) String() string {
+	*value.calls++
+	if value.rowCalls != nil {
+		value.rowCalls[value.value]++
+	}
+	return value.value
+}
+
+func TestDashboardZoomTableFormatsOnlyVisibleRows(t *testing.T) {
+	formatted := 0
+	formattedRows := make(map[string]int)
+	records := make([]map[string]any, 1000)
+	for i := range records {
+		records[i] = map[string]any{
+			"row": dashboardCountedTableValue{
+				value:    fmt.Sprintf("row-%04d", i),
+				calls:    &formatted,
+				rowCalls: formattedRows,
+			},
+		}
+	}
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{ID: "counted-table", Tile: catalog.DashboardTile{
+			Type: "data", Title: "Counted rows", Visualization: "table",
+		}},
+		records:   records,
+		hasLoaded: true,
+	}
+	view := &dashboardView{tiles: []*tileRenderState{state}, focus: 0, zoomed: true, zoomScroll: 500}
+
+	screen := ansi.Strip(view.renderZoomedTile(80, 10))
+	if !strings.Contains(screen, "row-0500") {
+		t.Fatalf("visible table window did not include the row at scroll offset 500:\n%s", screen)
+	}
+	if formatted > 40 {
+		t.Fatalf("zoom formatted %d row values, want only the visible window plus width sample", formatted)
+	}
+
+	formatted = 0
+	clear(formattedRows)
+	renderDataTileInViewport(state, 80, 10, 500, 6, 0)
+	for _, tc := range []struct {
+		row  string
+		want int
+	}{
+		{row: "row-0000", want: 1},
+		{row: "row-0019", want: 1},
+		{row: "row-0498", want: 0},
+		{row: "row-0499", want: 1},
+		{row: "row-0508", want: 1},
+		{row: "row-0509", want: 0},
+	} {
+		if got := formattedRows[tc.row]; got != tc.want {
+			t.Errorf("%s formatting count = %d, want %d", tc.row, got, tc.want)
+		}
+	}
+	if formatted != 30 {
+		t.Errorf("bounded viewport formatted %d row values, want 30", formatted)
+	}
+}
+
 func TestDashboardZoomRenderNeverOffersEnterToZoom(t *testing.T) {
 	pinSnapshotClock(t)
 	view := dashboardGalleryView(t)
-	for index, slug := range dashboardGallerySlugs {
-		view.focus = index
-		view.zoomScroll = 0
-		screen := ansi.Strip(view.renderZoomedTile(100, 30))
-		if strings.Contains(screen, "enter to zoom") {
-			t.Errorf("%s zoom render asks the user to enter zoom:\n%s", slug, screen)
+	for _, size := range []struct {
+		width  int
+		height int
+	}{{width: 100, height: 30}, {width: 80, height: 24}, {width: 80, height: 10}, {width: 30, height: 8}} {
+		for index, slug := range dashboardGallerySlugs {
+			view.focus = index
+			view.zoomScroll = 0
+			screen := ansi.Strip(view.renderZoomedTile(size.width, size.height))
+			if strings.Contains(screen, "enter to zoom") {
+				t.Errorf("%s zoom render at %dx%d asks the user to enter zoom:\n%s",
+					slug, size.width, size.height, screen)
+			}
 		}
+	}
+}
+
+func TestDashboardZoomWarningScrollsAt80x10(t *testing.T) {
+	state := dashboardGalleryTileState(t, "line-multi")
+	state.queryNotices = scanLimitNotices()
+	state.entry.Tile.Description = "Synthetic scan-limit warning viewport"
+	state.entry.Tile.SettingDrops = []string{"synthetic.setting"}
+	view := dashboardGalleryView(t)
+	view.doc.Version = 17
+	for key, tile := range view.doc.Tiles {
+		tile.SettingDrops = []string{"synthetic.setting"}
+		view.doc.Tiles[key] = tile
+		break
+	}
+	view.tiles = []*tileRenderState{state}
+	view.focus = 0
+	view.zoomed = true
+
+	notice, ok := noticeFor(state.queryNotices)
+	if !ok {
+		t.Fatal("scan-limit notice was not actionable")
+	}
+	noticeLines := wrapDashboardNotice("⚠ "+notice.text, 76, theme.Error.Render)
+	if len(noticeLines) < 2 {
+		t.Fatalf("scan-limit notice did not wrap at 80 columns: %q", notice.text)
+	}
+
+	shortBody := ansi.Strip(strings.Join(renderTileBody(state, 76, 2, true), "\n"))
+	if strings.Contains(shortBody, "enter to zoom") ||
+		!strings.Contains(shortBody, ansi.Strip(noticeLines[len(noticeLines)-1])) {
+		t.Fatalf("short zoom body truncated its wrapped warning or added a zoom prompt:\n%s", shortBody)
+	}
+
+	before := ansi.Strip(view.View(80, 10))
+	t.Logf("80x10 zoom before scrolling:\n%s", before)
+	if !strings.Contains(before, "⚠ partial result") {
+		t.Fatalf("80x10 zoom omitted its scan-limit warning:\n%s", before)
+	}
+	if strings.Contains(before, "enter to zoom") {
+		t.Fatalf("80x10 zoom emitted a grid-only prompt:\n%s", before)
+	}
+
+	view.zoomScroll = 1 << 20
+	after := ansi.Strip(view.View(80, 10))
+	t.Logf("80x10 zoom after scrolling to the end:\n%s", after)
+	lastWarningLine := ansi.Strip(noticeLines[len(noticeLines)-1])
+	if !strings.Contains(after, lastWarningLine) {
+		t.Fatalf("scrolling to the end did not reach the final warning line %q:\n%s",
+			lastWarningLine, after)
+	}
+	if strings.Contains(after, "enter to zoom") {
+		t.Fatalf("80x10 zoom emitted a grid-only prompt after scrolling:\n%s", after)
 	}
 }
 

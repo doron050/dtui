@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -417,6 +418,16 @@ func TestDashboardDataURIImagesUseVisiblePlaceholders(t *testing.T) {
 			want: "![a",
 		},
 		{
+			name: "inline image after a non-image opener",
+			raw:  "![a]![b](data:image/png;base64,abc)",
+			want: "![a][image: b]",
+		},
+		{
+			name: "alt without a destination unchanged",
+			raw:  "![a]",
+			want: "![a]",
+		},
+		{
 			name: "unterminated angle destination unchanged",
 			raw:  "![a](<data:text/plain,a(b)c)",
 			want: "![a](<data:text/plain,a(b)c)",
@@ -450,6 +461,19 @@ func TestDashboardDataURIImagesUseVisiblePlaceholders(t *testing.T) {
 	for _, token := range []string{`\[`, `\]`, `\*`, `\_`, "\\`", `\\`} {
 		if !strings.Contains(escaped, token) {
 			t.Errorf("escaped image alt %q does not protect %q", escaped, token)
+		}
+	}
+}
+
+func TestDashboardInlineImageParserReportsFurthestScan(t *testing.T) {
+	for _, raw := range []string{
+		"![a](<data:text/plain,unclosed",
+		"![a](data:x(",
+	} {
+		_, _, _, scannedTo, ok := parseDashboardInlineImage(raw, 0)
+		if ok || scannedTo != len(raw) {
+			t.Errorf("incomplete candidate scan ended at %d of %d bytes (complete=%t)",
+				scannedTo, len(raw), ok)
 		}
 	}
 }
@@ -491,7 +515,7 @@ func TestDashboardDataURIImagePreparationCachesByRawMarkdown(t *testing.T) {
 		dashboardMarkdownImagePreparer = originalPreparer
 	})
 	calls := 0
-	dashboardMarkdownImagePreparer = func(raw string) string {
+	dashboardMarkdownImagePreparer = func(raw string, _ int) string {
 		calls++
 		return replaceDashboardDataURIImages(raw)
 	}
@@ -518,6 +542,70 @@ func TestDashboardDataURIImagePreparationCachesByRawMarkdown(t *testing.T) {
 	if st.mdPreparedRaw != st.entry.Tile.Content {
 		t.Fatalf("changed raw markdown did not replace the cache key: %q", st.mdPreparedRaw)
 	}
+}
+
+func TestDashboardMarkdownImagePreparationIsBounded(t *testing.T) {
+	const rawBytes = 1 << 20
+	raw := strings.Repeat("x", rawBytes)
+	state := &tileRenderState{entry: catalog.DashboardTileEntry{
+		ID:   "synthetic-markdown-preparation-bound",
+		Tile: catalog.DashboardTile{Type: "markdown", Content: raw},
+	}}
+
+	renderMarkdownTile(state, 80, 10, true)
+
+	const preparationSlack = 1024
+	maxPrepared := maxZoomMarkdownBytes + preparationSlack
+	if got := len(state.mdPreparedText); got > maxPrepared {
+		t.Fatalf("prepared %d bytes, want no more than render limit plus slack (%d)",
+			got, maxPrepared)
+	}
+	if got := state.mdRequested[1].originalBytes; got != len(raw) {
+		t.Fatalf("reported original byte count = %d, want %d", got, len(raw))
+	}
+}
+
+var dashboardMarkdownImagePreparationBenchmarkSink string
+
+func TestDashboardDataURIImagePreparationScalesLinearly(t *testing.T) {
+	measure := func(input string) time.Duration {
+		t.Helper()
+		result := testing.Benchmark(func(b *testing.B) {
+			for range b.N {
+				dashboardMarkdownImagePreparationBenchmarkSink = replaceDashboardDataURIImages(input)
+			}
+		})
+		return time.Duration(result.NsPerOp())
+	}
+
+	for _, tc := range []struct {
+		name      string
+		candidate string
+	}{
+		{name: "angle", candidate: "![a](<data:"},
+		{name: "balanced", candidate: "![a](data:x("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			small := measure(repeatedMarkdownCandidate(64<<10, tc.candidate))
+			large := measure(repeatedMarkdownCandidate(1<<20, tc.candidate))
+			t.Logf("preparation %q: 64 KiB=%s, 1 MiB=%s", tc.name, small, large)
+			if large >= 50*time.Millisecond {
+				t.Fatalf("1 MiB malformed image preparation took %s, want under 50ms", large)
+			}
+			if large > small*32+time.Millisecond {
+				t.Fatalf("preparation did not scale linearly: 64 KiB=%s, 1 MiB=%s", small, large)
+			}
+		})
+	}
+}
+
+func repeatedMarkdownCandidate(size int, candidate string) string {
+	var input strings.Builder
+	input.Grow(size)
+	for input.Len() < size {
+		input.WriteString(candidate[:min(len(candidate), size-input.Len())])
+	}
+	return input.String()
 }
 
 func TestDashboardMarkdownZoomDoesNotReuseGridRender(t *testing.T) {
@@ -657,6 +745,45 @@ func TestDashboardMarkdownResultRoutesToCoveredView(t *testing.T) {
 	}
 	if len(st.mdInFlight) != 0 {
 		t.Fatalf("routed markdown job remained in flight: %+v", st.mdInFlight)
+	}
+}
+
+func TestDashboardMarkdownReplayDoesNotReleaseAnotherRenderSlot(t *testing.T) {
+	v := newMarkdownDashboardViewForTest(t, 4)
+	v.View(80, 24)
+	initial := v.Update(spinnerTickMsg{})
+	results := markdownRenderMessagesForTest(t, initial)
+	if len(results) != maxConcurrentMarkdownRenders {
+		t.Fatalf("initial Markdown renders = %d, want %d",
+			len(results), maxConcurrentMarkdownRenders)
+	}
+	if results[0].dispatchID == 0 || results[1].dispatchID <= results[0].dispatchID {
+		t.Fatalf("Markdown dispatch IDs = %d, %d; want nonzero unique increasing IDs",
+			results[0].dispatchID, results[1].dispatchID)
+	}
+	if v.tiles[3].mdPending[0] == nil {
+		t.Fatal("fourth Markdown render was not held pending behind the concurrency limit")
+	}
+
+	next := v.Update(results[0])
+	if next == nil || v.markdownInFlight != maxConcurrentMarkdownRenders {
+		t.Fatalf("first completion did not dispatch one replacement render: cmd=%v in-flight=%d",
+			next != nil, v.markdownInFlight)
+	}
+	if v.tiles[3].mdPending[0] == nil {
+		t.Fatal("third render did not leave the fourth render pending")
+	}
+
+	replay := v.Update(results[0])
+	if replay != nil {
+		t.Fatal("replayed completion dispatched another render")
+	}
+	if v.markdownInFlight != maxConcurrentMarkdownRenders {
+		t.Fatalf("replayed completion changed in-flight count to %d, want %d",
+			v.markdownInFlight, maxConcurrentMarkdownRenders)
+	}
+	if v.tiles[3].mdPending[0] == nil {
+		t.Fatal("replayed completion consumed the pending fourth render")
 	}
 }
 

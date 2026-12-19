@@ -29,13 +29,14 @@ var dashboardImageAltEscaper = strings.NewReplacer(
 )
 
 const (
-	minGridMarkdownBytes         = 4096
-	maxZoomMarkdownBytes         = 16 * 1024
-	maxConcurrentMarkdownRenders = 2
+	minGridMarkdownBytes               = 4096
+	maxZoomMarkdownBytes               = 16 * 1024
+	markdownImagePreparationSlackBytes = 1024
+	maxConcurrentMarkdownRenders       = 2
 )
 
 var renderMarkdownForTile = renderGlamourMarkdown
-var dashboardMarkdownImagePreparer = replaceDashboardDataURIImages
+var dashboardMarkdownImagePreparer = prepareDashboardMarkdownImages
 
 func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	original := st.entry.Tile.Content
@@ -43,16 +44,18 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	if raw == "" {
 		return []string{theme.Dim.Render("(empty markdown)")}
 	}
+	inputLimit := dashboardMarkdownInputLimit(width, maxLines, zoomed)
 	prepared := st.mdPreparedText
-	if !st.mdPreparedValid || st.mdPreparedRaw != original {
-		prepared = dashboardMarkdownImagePreparer(original)
+	if !st.mdPreparedValid || st.mdPreparedRaw != original || st.mdPreparedLimit != inputLimit {
+		prepared = dashboardMarkdownImagePreparer(original, inputLimit)
 		st.mdPreparedRaw = original
 		st.mdPreparedText = prepared
+		st.mdPreparedLimit = inputLimit
 		st.mdPreparedValid = true
 	}
 	input, truncated := truncateDashboardMarkdown(
 		strings.TrimSpace(prepared),
-		dashboardMarkdownInputLimit(width, maxLines, zoomed),
+		inputLimit,
 	)
 	cacheIndex := 0
 	if zoomed {
@@ -93,49 +96,89 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 	return clampLinesWithMore(lines, maxLines)
 }
 
+func prepareDashboardMarkdownImages(markdown string, inputLimit int) string {
+	preparedLimit := max(0, inputLimit) + markdownImagePreparationSlackBytes
+	return rewriteDashboardDataURIImages(markdown, preparedLimit)
+}
+
 func replaceDashboardDataURIImages(markdown string) string {
+	return rewriteDashboardDataURIImages(markdown, len(markdown))
+}
+
+// rewriteDashboardDataURIImages rewrites complete inline images; reference-style
+// images and images with parenthesized titles are intentionally unchanged.
+func rewriteDashboardDataURIImages(markdown string, preparedLimit int) string {
+	preparedLimit = max(0, preparedLimit)
 	var out strings.Builder
-	for i := 0; i < len(markdown); {
+	out.Grow(min(len(markdown), preparedLimit))
+	for i := 0; i < len(markdown) && out.Len() != preparedLimit; {
 		if markdown[i] != '!' || i+1 >= len(markdown) || markdown[i+1] != '[' ||
 			dashboardMarkdownEscapedAt(markdown, i) {
-			out.WriteByte(markdown[i])
-			i++
+			_, size := utf8.DecodeRuneInString(markdown[i:])
+			next := i + size
+			if !appendDashboardMarkdownPrefix(&out, markdown[i:next], preparedLimit) {
+				break
+			}
+			i = next
 			continue
 		}
-		end, rawAlt, destination, ok := parseDashboardInlineImage(markdown, i)
+		end, rawAlt, destination, scannedTo, ok := parseDashboardInlineImage(markdown, i)
 		if !ok {
-			out.WriteByte(markdown[i])
-			i++
+			scannedTo = min(len(markdown), scannedTo)
+			if !appendDashboardMarkdownPrefix(&out, markdown[i:scannedTo], preparedLimit) {
+				break
+			}
+			i = scannedTo
 			continue
 		}
 		if !strings.HasPrefix(strings.ToLower(destination), "data:") {
-			out.WriteString(markdown[i:end])
+			if !appendDashboardMarkdownPrefix(&out, markdown[i:end], preparedLimit) {
+				break
+			}
 			i = end
 			continue
 		}
 		alt := strings.Join(strings.Fields(catalog.SafeText(rawAlt)), " ")
-		if alt == "" {
-			out.WriteString("[image]")
-			i = end
-			continue
+		placeholder := "[image]"
+		if alt != "" {
+			alt = dashboardImageAltEscaper.Replace(alt)
+			placeholder = "[image: " + alt + "]"
 		}
-		alt = dashboardImageAltEscaper.Replace(alt)
-		out.WriteString("[image: " + alt + "]")
+		if !appendDashboardMarkdownPrefix(&out, placeholder, preparedLimit) {
+			break
+		}
 		i = end
 	}
 	return out.String()
 }
 
-func parseDashboardInlineImage(markdown string, start int) (int, string, string, bool) {
+func appendDashboardMarkdownPrefix(out *strings.Builder, text string, limit int) bool {
+	remaining := limit - out.Len()
+	if len(text) <= remaining {
+		out.WriteString(text)
+		return true
+	}
+	cut := max(0, remaining)
+	for cut > 0 && cut < len(text) && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	out.WriteString(text[:cut])
+	return false
+}
+
+func parseDashboardInlineImage(markdown string, start int) (int, string, string, int, bool) {
+	furthest := min(len(markdown), start+2)
 	if start+1 >= len(markdown) || markdown[start] != '!' || markdown[start+1] != '[' {
-		return 0, "", "", false
+		return 0, "", "", furthest, false
 	}
 	altStart := start + 2
+	furthest = altStart
 	depth := 1
 	var i int
 	escaped := false
 	for offset := range len(markdown) - altStart {
 		i = altStart + offset
+		furthest = i + 1
 		if escaped {
 			escaped = false
 			continue
@@ -152,19 +195,21 @@ func parseDashboardInlineImage(markdown string, start int) (int, string, string,
 			}
 		}
 	}
-	return 0, "", "", false
+	return 0, "", "", furthest, false
 
 altComplete:
-	if i+1 >= len(markdown) || markdown[i+1] != '(' {
-		return 0, "", "", false
+	if i == len(markdown)-1 || markdown[i+1] != '(' {
+		return 0, "", "", furthest, false
 	}
 	rawAlt := markdown[altStart:i]
 	i += 2
+	furthest = i
 	for i < len(markdown) && (markdown[i] == ' ' || markdown[i] == '\t') {
 		i++
+		furthest = i
 	}
 	if i >= len(markdown) {
-		return 0, "", "", false
+		return 0, "", "", furthest, false
 	}
 
 	destinationStart := i
@@ -176,6 +221,7 @@ altComplete:
 		escaped := false
 		for offset := range len(markdown) - scanStart {
 			i = scanStart + offset
+			furthest = i + 1
 			if escaped {
 				escaped = false
 				continue
@@ -184,14 +230,15 @@ altComplete:
 			case '\\':
 				escaped = true
 			case '\n', '\r':
-				return 0, "", "", false
+				return 0, "", "", furthest, false
 			case '>':
 				destination = markdown[destinationStart:i]
-				i = scanStart + offset + 1
+				i++
+				furthest = i
 				goto destinationComplete
 			}
 		}
-		return 0, "", "", false
+		return 0, "", "", furthest, false
 	}
 
 	depth = 0
@@ -199,6 +246,7 @@ altComplete:
 	escaped = false
 	for offset := range len(markdown) - plainStart {
 		i = plainStart + offset
+		furthest = i + 1
 		if escaped {
 			escaped = false
 			continue
@@ -222,45 +270,51 @@ altComplete:
 	}
 plainDestinationComplete:
 	if depth != 0 {
-		return 0, "", "", false
+		return 0, "", "", furthest, false
 	}
 	destination = markdown[destinationStart:i]
 
 destinationComplete:
 	if destination == "" {
-		return 0, "", "", false
+		return 0, "", "", furthest, false
 	}
 	for i < len(markdown) && (markdown[i] == ' ' || markdown[i] == '\t') {
 		i++
+		furthest = i
 	}
 	if i < len(markdown) && (markdown[i] == '"' || markdown[i] == '\'') {
 		quote := markdown[i]
 		i++
+		furthest = i
 		for i < len(markdown) {
 			switch markdown[i] {
 			case '\\':
 				i += min(2, len(markdown)-i)
+				furthest = i
 			case '\n', '\r':
-				return 0, "", "", false
+				return 0, "", "", i + 1, false
 			default:
 				if markdown[i] == quote {
 					i++
+					furthest = i
 					goto titleComplete
 				}
 				i++
+				furthest = i
 			}
 		}
-		return 0, "", "", false
+		return 0, "", "", furthest, false
 	}
 
 titleComplete:
 	for i < len(markdown) && (markdown[i] == ' ' || markdown[i] == '\t') {
 		i++
+		furthest = i
 	}
 	if i >= len(markdown) || markdown[i] != ')' {
-		return 0, "", "", false
+		return 0, "", "", furthest, false
 	}
-	return i + 1, rawAlt, destination, true
+	return i + 1, rawAlt, destination, i + 1, true
 }
 
 func dashboardMarkdownEscapedAt(markdown string, index int) bool {
@@ -308,9 +362,11 @@ func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
 			}
 			st.mdPending[cacheIndex] = nil
 			if st.mdInFlight == nil {
-				st.mdInFlight = make(map[markdownRenderCacheKey]struct{})
+				st.mdInFlight = make(map[markdownRenderCacheKey]uint64)
 			}
-			st.mdInFlight[key] = struct{}{}
+			v.markdownDispatchID++
+			dispatchID := v.markdownDispatchID
+			st.mdInFlight[key] = dispatchID
 			v.markdownInFlight++
 			state := st
 			generation := v.documentGeneration
@@ -332,6 +388,7 @@ func (v *dashboardView) drainMarkdownJobs() tea.Cmd {
 					documentGeneration: generation,
 					tileIndex:          index,
 					state:              state,
+					dispatchID:         dispatchID,
 					key:                key,
 					output:             output,
 					err:                renderErr,
@@ -364,12 +421,12 @@ func (v *dashboardView) markdownDispatchOrder() []int {
 }
 
 func (v *dashboardView) handleMarkdownRender(msg markdownRenderMsg) {
-	if msg.view == v && v.markdownInFlight > 0 {
-		v.markdownInFlight--
+	if msg.view != v || msg.dispatchID == 0 || msg.state == nil ||
+		msg.state.mdInFlight[msg.key] != msg.dispatchID {
+		return
 	}
-	if msg.state != nil {
-		delete(msg.state.mdInFlight, msg.key)
-	}
+	delete(msg.state.mdInFlight, msg.key)
+	v.markdownInFlight--
 	if msg.view != v || msg.documentGeneration != v.documentGeneration ||
 		msg.tileIndex < 0 || msg.tileIndex >= len(v.tiles) {
 		return
@@ -451,6 +508,12 @@ func truncateDashboardMarkdown(text string, limit int) (string, bool) {
 
 // --- table / raw / recordList ------------------------------------------------
 
+type dashboardTableVisibleWindow struct {
+	start  int
+	end    int
+	active bool
+}
+
 func renderTableTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	vs := st.entry.Tile.VisualizationSettings
 	records := sortTableRecords(st.records, vs.Table)
@@ -522,7 +585,12 @@ func renderTableTile(st *tileRenderState, width, maxLines int, zoomed bool) []st
 		}
 	}
 
-	for _, rec := range rows {
+	for rowIndex, rec := range rows {
+		if zoomed && st.tableVisibleWindow.active &&
+			(rowIndex < st.tableVisibleWindow.start || rowIndex >= st.tableVisibleWindow.end) {
+			out = append(out, "")
+			continue
+		}
 		parts := make([]string, len(cols))
 		for i, c := range cols {
 			rawVal := rec[c]
@@ -539,7 +607,7 @@ func renderTableTile(st *tileRenderState, width, maxLines int, zoomed bool) []st
 		}
 		out = append(out, " "+strings.Join(parts, "  "))
 	}
-	if omitted > 0 {
+	if omitted > 0 && !zoomed {
 		out = append(out, theme.Dim.Render(fmt.Sprintf(" … +%d more rows (enter to zoom)", omitted)))
 	}
 	return out

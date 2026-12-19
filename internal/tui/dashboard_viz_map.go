@@ -12,7 +12,7 @@ import (
 	"github.com/dynatrace-oss/dtui/internal/tui/theme"
 )
 
-func renderMapTableTile(st *tileRenderState, width, maxLines int, _ bool) []string {
+func renderMapTableTile(st *tileRenderState, width, maxLines int, zoomed bool) []string {
 	viz := st.entry.Tile.Visualization
 	vs := st.entry.Tile.VisualizationSettings
 	mapping := dashboardTileMapping(vs)
@@ -298,8 +298,8 @@ func renderRecordCardsTile(st *tileRenderState, width, maxLines int, zoomed bool
 			out = append(out, " "+theme.Track.Render(strings.Repeat("─", max(1, width-3))))
 		}
 	}
-	if limit < len(st.records) {
+	if limit < len(st.records) && !zoomed {
 		out = append(out, theme.Dim.Render(fmt.Sprintf(" … +%d more records (enter to zoom)", len(st.records)-limit)))
 	}
-	return clampLinesWithMore(out, maxLines)
+	return fitDashboardBodyLines(out, width, maxLines, zoomed)
 }

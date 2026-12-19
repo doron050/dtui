@@ -43,10 +43,12 @@ type tileRenderState struct {
 	markdownStyle      string
 	mdRequested        [2]markdownRenderCacheKey
 	mdPending          [2]*markdownRenderJob
-	mdInFlight         map[markdownRenderCacheKey]struct{}
+	mdInFlight         map[markdownRenderCacheKey]uint64
 	mdPreparedRaw      string
 	mdPreparedText     string
+	mdPreparedLimit    int
 	mdPreparedValid    bool
+	tableVisibleWindow dashboardTableVisibleWindow
 }
 
 type markdownRenderCacheKey struct {
@@ -67,6 +69,7 @@ type markdownRenderMsg struct {
 	documentGeneration uint64
 	tileIndex          int
 	state              *tileRenderState
+	dispatchID         uint64
 	key                markdownRenderCacheKey
 	output             string
 	err                error
@@ -83,12 +86,15 @@ var dashboardHexColorRe = regexp.MustCompile(`#([0-9a-fA-F]{6})`)
 // renderTileBody renders the inner content of a dashboard tile (excluding its
 // outer card border and header) within width x maxLines. When zoomed is true,
 // tables and charts get fuller detail and line limits relax.
-func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []string {
-	if width < 8 {
-		width = 8
+func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool, viewport ...int) []string {
+	width = max(8, width)
+	maxLines = max(1, maxLines)
+	scrollOffset, viewportHeight := 0, maxLines
+	if len(viewport) > 0 {
+		scrollOffset = max(0, viewport[0])
 	}
-	if maxLines < 1 {
-		maxLines = 1
+	if len(viewport) > 1 {
+		viewportHeight = max(1, viewport[1])
 	}
 	if st.err != nil {
 		errLines := strings.Split(wrap(catalog.SafeText(st.err.Error()), width-2), "\n")
@@ -100,20 +106,20 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 			}
 			out = append(out, theme.Error.Render(prefix+line))
 		}
-		return fitDashboardLines(out, width, maxLines)
+		return fitDashboardBodyLines(out, width, maxLines, zoomed)
 	}
 
 	switch st.entry.Tile.Type {
 	case "markdown":
-		return fitDashboardLines(renderMarkdownTile(st, width, maxLines, zoomed), width, maxLines)
+		return fitDashboardBodyLines(renderMarkdownTile(st, width, maxLines, zoomed), width, maxLines, zoomed)
 	case "code":
 		lines := wrapDashboardNotice("code tile (JavaScript not executed in read-only TUI)", width, theme.Dim.Render)
 		lines = append(lines, wrapDashboardNotice("press 'o' to open this dashboard in the browser", width, theme.Dim.Render)...)
-		return fitDashboardLines(lines, width, maxLines)
+		return fitDashboardBodyLines(lines, width, maxLines, zoomed)
 	case "davis", "davisCopilot", "prompt":
 		lines := wrapDashboardNotice(catalog.SafeText(st.entry.Tile.Type)+" tile (analysis is not executed)", width, theme.Dim.Render)
 		lines = append(lines, wrapDashboardNotice("press 'o' to open this dashboard in the browser", width, theme.Dim.Render)...)
-		return fitDashboardLines(lines, width, maxLines)
+		return fitDashboardBodyLines(lines, width, maxLines, zoomed)
 	case "slo":
 		id := catalog.SafeText(st.entry.Tile.Input)
 		if id == "" {
@@ -121,7 +127,7 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 		}
 		lines := wrapDashboardNotice("SLO "+id, width, theme.FactLabel.Render)
 		lines = append(lines, wrapDashboardNotice("press 'o' to view in Dashboards or ':slos' for live SLO status", width, theme.Dim.Render)...)
-		return fitDashboardLines(lines, width, maxLines)
+		return fitDashboardBodyLines(lines, width, maxLines, zoomed)
 	case "data":
 		if st.loading {
 			label := theme.Spin() + " running query…"
@@ -131,22 +137,23 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 					label += fmt.Sprintf(" %ds", int(elapsed/time.Second))
 				}
 			}
-			return fitDashboardLines([]string{theme.Spinner.Render(label)}, width, maxLines)
+			return fitDashboardBodyLines([]string{theme.Spinner.Render(label)}, width, maxLines, zoomed)
 		}
 		if !st.hasLoaded {
 			label := "scroll or zoom to load"
 			if st.queued {
 				label = "queued…"
 			}
-			return fitDashboardLines([]string{theme.Dim.Render(label)}, width, maxLines)
+			return fitDashboardBodyLines([]string{theme.Dim.Render(label)}, width, maxLines, zoomed)
 		}
 		if len(st.records) == 0 {
 			if partialNotice(st.queryNotices) {
 				if notice, ok := noticeFor(st.queryNotices); ok {
-					return fitDashboardLines([]string{theme.Error.Render("⚠ " + notice.text)}, width, maxLines)
+					lines := wrapDashboardNotice("⚠ "+notice.text, width, theme.Error.Render)
+					return fitDashboardBodyLines(lines, width, maxLines, zoomed)
 				}
 			}
-			return fitDashboardLines([]string{theme.Dim.Render("∅ no data in timeframe")}, width, maxLines)
+			return fitDashboardBodyLines([]string{theme.Dim.Render("∅ no data in timeframe")}, width, maxLines, zoomed)
 		}
 		var noticeLines []string
 		if zoomed {
@@ -154,18 +161,42 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 				noticeLines = wrapDashboardNotice("⚠ "+notice.text, width, theme.Error.Render)
 			}
 		}
-		renderMaxLines := maxLines
-		if len(noticeLines) > 0 {
-			renderMaxLines = max(1, renderMaxLines-len(noticeLines))
+		var lines []string
+		if zoomed {
+			lines = renderDataTileInViewport(
+				st, width, maxLines, scrollOffset, viewportHeight, len(noticeLines),
+			)
+		} else {
+			lines = renderDataTile(st, width, maxLines, false)
 		}
-		lines := renderDataTile(st, width, renderMaxLines, zoomed)
-		if len(noticeLines) > 0 {
-			lines = append(noticeLines, lines...)
-		}
-		return fitDashboardLines(lines, width, maxLines)
+		lines = append(noticeLines, lines...)
+		return fitDashboardBodyLines(lines, width, maxLines, zoomed)
 	default:
-		return fitDashboardLines([]string{theme.Dim.Render("unsupported tile type: " + catalog.SafeText(st.entry.Tile.Type))}, width, maxLines)
+		return fitDashboardBodyLines(
+			[]string{theme.Dim.Render("unsupported tile type: " + catalog.SafeText(st.entry.Tile.Type))},
+			width, maxLines, zoomed,
+		)
 	}
+}
+
+func renderDataTileInViewport(
+	st *tileRenderState,
+	width, maxLines, scrollOffset, viewportHeight, precedingLines int,
+) []string {
+	previous := st.tableVisibleWindow
+	scrollOffset = min(
+		max(0, scrollOffset),
+		max(0, precedingLines+1+len(st.records)-max(1, viewportHeight)),
+	)
+	start := min(len(st.records), max(0, scrollOffset-precedingLines-1))
+	remaining := len(st.records[start:])
+	visibleRows := min(max(1, viewportHeight), remaining)
+	end := start + min(remaining, visibleRows+4)
+	st.tableVisibleWindow = dashboardTableVisibleWindow{start: start, end: end, active: true}
+	defer func() {
+		st.tableVisibleWindow = previous
+	}()
+	return renderDataTile(st, width, maxLines, true)
 }
 
 func wrapDashboardNotice(text string, width int, render func(...string) string) []string {
@@ -178,11 +209,23 @@ func wrapDashboardNotice(text string, width int, render func(...string) string) 
 }
 
 func fitDashboardLines(lines []string, width, maxLines int) []string {
-	if width < 1 {
-		width = 1
-	}
+	width = max(1, width)
 	if len(lines) > maxLines {
 		lines = clampLinesWithMore(lines, maxLines)
+	}
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = ansi.Truncate(line, width, "…")
+	}
+	return out
+}
+
+func fitDashboardBodyLines(lines []string, width, maxLines int, zoomed bool) []string {
+	if !zoomed {
+		return fitDashboardLines(lines, width, maxLines)
+	}
+	if width < 1 {
+		width = 1
 	}
 	out := make([]string, len(lines))
 	for i, line := range lines {

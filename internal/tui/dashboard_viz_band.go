@@ -47,6 +47,8 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 		legendLines = 1
 	}
 	chartH := dashboardChartCanvasHeight(maxLines-axisLines-legendLines, zoomed)
+	middleRow := chartH / 2
+	middleValue := maxValue * float64(chartH-middleRow) / float64(max(1, chartH))
 	maxBuckets := max(1, (chartW+1)/(len(series)+1))
 	bucketLimit := min(buckets, maxBuckets)
 	seriesValues := make([][]float64, len(series))
@@ -64,8 +66,8 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 		case rowIndex == 0:
 			labelValue = maxValue
 			tick = "┤"
-		case chartH >= 5 && rowIndex == chartH/2:
-			labelValue = maxValue / 2
+		case chartH >= 5 && rowIndex == middleRow:
+			labelValue = middleValue
 			tick = "┤"
 		case rowIndex == chartH-1:
 			labelValue = 0

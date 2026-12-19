@@ -152,7 +152,9 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 	unit := series[0].unit
 	topLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(maxV, unit), yAxisW, "…"))
 	botLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(minV, unit), yAxisW, "…"))
-	midLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber((maxV+minV)/2, unit), yAxisW, "…"))
+	middleRow := len(canvas) / 2
+	middleValue := math.FMA(-float64(middleRow)/float64(max(1, len(canvas)-1)), maxV-minV, maxV)
+	midLbl := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(middleValue, unit), yAxisW, "…"))
 	blankLbl := strings.Repeat(" ", yAxisW)
 
 	var out []string
@@ -163,7 +165,7 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 		case 0:
 			lbl = topLbl
 			tick = "┤"
-		case len(canvas) / 2:
+		case middleRow:
 			if len(canvas) >= 5 {
 				lbl = midLbl
 				tick = "┤"

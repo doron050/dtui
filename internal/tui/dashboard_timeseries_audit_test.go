@@ -281,10 +281,58 @@ func TestDashboardTimeseriesChartsUseFullWidthAndMiddleAxisLabels(t *testing.T) 
 	if areaMax <= 0 {
 		areaMax = 1
 	}
-	areaMiddle := ansi.Strip(areaLines[areaChartH/2])
-	if !strings.Contains(areaMiddle, catalog.FormatDashboardAxisNumber(areaMax/2, areaSeries[0].unit)) ||
+	areaMiddleRow := areaChartH / 2
+	areaMiddleValue := math.FMA(
+		-float64(areaMiddleRow)/float64(max(1, areaChartH-1)), areaMax, areaMax,
+	)
+	areaMiddle := ansi.Strip(areaLines[areaMiddleRow])
+	if !strings.Contains(areaMiddle, catalog.FormatDashboardAxisNumber(areaMiddleValue, areaSeries[0].unit)) ||
 		!strings.Contains(areaMiddle, "┤") {
 		t.Errorf("area chart omitted its middle y-axis label:\n%s", strings.Join(areaLines, "\n"))
+	}
+
+	sixRowAreaLines := renderTimeseriesTile(area, width, 10, false)
+	sixRowAreaHeight := 10 - 1 - len(areaSeries)
+	if sixRowAreaHeight != 6 {
+		t.Fatalf("area fixture chart height = %d, want six rows", sixRowAreaHeight)
+	}
+	sixRowMiddle := ansi.Strip(sixRowAreaLines[sixRowAreaHeight/2])
+	sixRowMiddleValue := math.FMA(
+		-float64(sixRowAreaHeight/2)/float64(sixRowAreaHeight-1), areaMax, areaMax,
+	)
+	if !strings.Contains(sixRowMiddle, catalog.FormatDashboardAxisNumber(sixRowMiddleValue, areaSeries[0].unit)) ||
+		!strings.Contains(sixRowMiddle, "┤") {
+		t.Errorf("six-row area raster label does not match its row value:\n%s",
+			strings.Join(sixRowAreaLines, "\n"))
+	}
+
+	line := dashboardGalleryTileState(t, "line-multi")
+	lineSeries := extractTimeseries(line.records, line.entry.Tile.VisualizationSettings)
+	showLineLegend := false
+	line.entry.Tile.VisualizationSettings.Legend = &catalog.DashboardLegend{
+		ShowLegend: &showLineLegend,
+	}
+	lineLines := renderTimeseriesTile(line, width, 12, false)
+	lineChartH := len(lineLines) - 1
+	lineMin, lineMax := math.Inf(1), math.Inf(-1)
+	for _, item := range lineSeries {
+		for _, value := range item.values {
+			if !math.IsNaN(value) && !math.IsInf(value, 0) {
+				lineMin = math.Min(lineMin, value)
+				lineMax = math.Max(lineMax, value)
+			}
+		}
+	}
+	lineMiddleRow := lineChartH / 2
+	lineMiddleValue := math.FMA(
+		-float64(lineMiddleRow)/float64(max(1, lineChartH-1)),
+		lineMax-lineMin, lineMax,
+	)
+	lineMiddle := ansi.Strip(lineLines[lineMiddleRow])
+	if !strings.Contains(lineMiddle, catalog.FormatDashboardAxisNumber(lineMiddleValue, lineSeries[0].unit)) ||
+		!strings.Contains(lineMiddle, "┤") {
+		t.Errorf("line chart raster label for row %d does not match %v:\n%s",
+			lineMiddleRow, lineMiddleValue, strings.Join(lineLines, "\n"))
 	}
 
 	band := dashboardGalleryTileState(t, "band-series")
@@ -310,10 +358,20 @@ func TestDashboardTimeseriesChartsUseFullWidthAndMiddleAxisLabels(t *testing.T) 
 	if len(barSeries) > 1 {
 		barChartH--
 	}
+	barMax := 0.0
+	for _, item := range barSeries {
+		for _, value := range item.values {
+			if !math.IsNaN(value) {
+				barMax = math.Max(barMax, value)
+			}
+		}
+	}
+	barMiddleRow := barChartH / 2
+	barMiddleValue := barMax * float64(barChartH-barMiddleRow) / float64(barChartH)
 	for _, tc := range []struct {
 		row   int
 		label string
-	}{{row: 0, label: "720"}, {row: barChartH / 2, label: "360"}, {row: barChartH - 1, label: "0"}} {
+	}{{row: 0, label: "720"}, {row: barMiddleRow, label: catalog.FormatDashboardAxisNumber(barMiddleValue, barSeries[0].unit)}, {row: barChartH - 1, label: "0"}} {
 		line := ansi.Strip(barLines[tc.row])
 		if !strings.Contains(line, tc.label) || !strings.Contains(line, "┤") {
 			t.Errorf("time-series bar chart row %d is missing y-axis label %q:\n%s",

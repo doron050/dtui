@@ -98,6 +98,7 @@ type dashboardView struct {
 	inFlight            int
 	queryDispatchID     uint64
 	markdownInFlight    int
+	markdownDispatchID  uint64
 	variableQueriesRun  int
 	tileQueriesPrepared bool
 

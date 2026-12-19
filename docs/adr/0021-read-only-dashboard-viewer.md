@@ -72,6 +72,10 @@ documents. Their enforced budget is:
   depth-weighted total-cost budget of 32 KiB; input beyond the shared complexity
   limit falls back to marked plain text. The byte budget is grid ≈
   lines×width×8 with a 4 KiB minimum and 16 KiB in zoom.
+- Inline-image preparation is separately bounded to the render input limit
+  plus 1 KiB of slack. A complete image whose opener is inside that window may
+  be scanned through its closing delimiter so it can be replaced; malformed
+  candidates are scanned once and their suffix is not revisited.
 - At most two Markdown renders run concurrently per dashboard, with the focused
   zoom tile first, then on-screen tiles, then offscreen tiles. A completed render
   may warm a suspended or cancelled dashboard's cache but never resumes it or

@@ -45,7 +45,9 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 	if dashboardZoomUsesFixedHeight(st) {
 		maxLines = max(1, bodyH-lipgloss.Height(strings.Join(lines, "\n")))
 	}
-	bodyLines := renderTileBody(st, innerW, maxLines, true)
+	bodyStart := len(lines)
+	bodyScroll := max(0, v.zoomScroll-bodyStart)
+	bodyLines := renderTileBody(st, innerW, maxLines, true, bodyScroll, bodyH)
 	lines = append(lines, bodyLines...)
 
 	maxScroll := max(0, len(lines)-bodyH)
