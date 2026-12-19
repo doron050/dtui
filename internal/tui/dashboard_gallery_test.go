@@ -105,7 +105,7 @@ func dashboardGalleryRun(dql string) ([]map[string]any, error) {
 		paymentsRequests := syntheticLongRange(1, 12, 24)
 		paymentsErrors := syntheticLongRange(0, 5, 24)
 		checkoutRequests[7], checkoutErrors[11], paymentsRequests[17] = nil, nil, nil
-		timeframe := map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T00:10:00Z"}
+		timeframe := map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T01:00:00Z"}
 		return []map[string]any{
 			{
 				"service": "checkout", "requests": checkoutRequests, "errors": checkoutErrors,
@@ -123,7 +123,7 @@ func dashboardGalleryRun(dql string) ([]map[string]any, error) {
 		requests[7], errors[11], duration[17] = nil, nil, nil
 		return []map[string]any{{
 			"requests": requests, "errors": errors, "duration": duration,
-			"timeframe": map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T00:10:00Z"},
+			"timeframe": map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T01:00:00Z"},
 			"interval":  "300000000000",
 		}}, nil
 	case "bar-series":
@@ -138,7 +138,7 @@ func dashboardGalleryRun(dql string) ([]map[string]any, error) {
 		errors[8], warnings[16] = nil, nil
 		return []map[string]any{{
 			"ERROR": errors, "WARN": warnings,
-			"timeframe": map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T00:10:00Z"},
+			"timeframe": map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T01:00:00Z"},
 			"interval":  "300000000000",
 		}}, nil
 	case "band-series":
@@ -147,7 +147,7 @@ func dashboardGalleryRun(dql string) ([]map[string]any, error) {
 			"avg":       []any{"2000000", "3000000", "5000000", "4000000", "6000000"},
 			"hi":        []any{"3000000", "5000000", "7000000", "6000000", "8000000"},
 			"timeframe": map[string]any{"start": "2026-12-13T23:00:00Z", "end": "2026-12-14T00:10:00Z"},
-			"interval":  "300000000000",
+			"interval":  "840000000000",
 		}}, nil
 	case "bars-horizontal-grouped", "bars-horizontal-stacked", "bars-vertical-grouped", "bars-vertical-stacked":
 		return []map[string]any{

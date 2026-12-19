@@ -45,7 +45,7 @@ func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 	if !strings.Contains(histogramText, "0–1.0ms") && !strings.Contains(histogramText, "0–1ms") {
 		t.Errorf("histogram ranges are not duration-formatted: %s", histogramText)
 	}
-	if !strings.Contains(histogramText, "1–2ms") {
+	if !strings.Contains(histogramText, "2–3ms") {
 		t.Errorf("histogram duration ranges do not share their unit compactly: %s", histogramText)
 	}
 	if strings.Contains(histogramText, "range range") || strings.Contains(histogramText, "range ·") {
@@ -194,9 +194,12 @@ func TestDashboardHoneycombHistogramHeatmapAndScatterRegressions(t *testing.T) {
 			t.Errorf("scatterplot axis label %q missing:\n%s", want, scatterText)
 		}
 	}
+	scatterCanvasRows := len(scatterLines) - 2
+	middleRow := scatterCanvasRows / 2
+	middleValue := 2.05 - float64(middleRow)/float64(scatterCanvasRows-1)*2.05
 	for _, label := range []string{
 		"2.05",
-		catalog.FormatDashboardAxisNumber(1.025, nil),
+		catalog.FormatDashboardAxisNumber(middleValue, nil),
 		"0",
 		"spans 0 → 25.9k",
 	} {

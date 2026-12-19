@@ -54,7 +54,135 @@ func TestDashboardGalleryFixedHeightZoomFitsViewport(t *testing.T) {
 	}
 }
 
+func TestDashboardScrollableZoomReachesRowsBeyondTwoHundred(t *testing.T) {
+	for _, rowCount := range []int{250, 1000} {
+		records := make([]map[string]any, rowCount)
+		for i := range records {
+			records[i] = map[string]any{"row": fmt.Sprintf("row-%04d", i)}
+		}
+		state := &tileRenderState{
+			entry: catalog.DashboardTileEntry{ID: "scrollable", Tile: catalog.DashboardTile{
+				Type: "data", Title: "Scrollable rows", Visualization: "table",
+			}},
+			records:   records,
+			hasLoaded: true,
+		}
+		view := &dashboardView{
+			tiles: []*tileRenderState{state}, focus: 0, zoomed: true, zoomScroll: 1 << 20,
+		}
+		screen := ansi.Strip(view.renderZoomedTile(80, 20))
+		lastRow := fmt.Sprintf("row-%04d", rowCount-1)
+		if !strings.Contains(screen, lastRow) {
+			t.Errorf("%d-row table zoom does not reach its final row:\n%s", rowCount, screen)
+		}
+		if view.zoomScroll <= 200 {
+			t.Errorf("%d-row table zoom scroll = %d, want to reach beyond line 200", rowCount, view.zoomScroll)
+		}
+	}
+
+	records := make([]map[string]any, 250)
+	for i := range records {
+		records[i] = map[string]any{"row": fmt.Sprintf("row-%04d", i)}
+	}
+	line := &tileRenderState{
+		entry: catalog.DashboardTileEntry{ID: "line-fallback", Tile: catalog.DashboardTile{
+			Type: "data", Title: "Line fallback", Visualization: "lineChart",
+		}},
+		records:   records,
+		hasLoaded: true,
+	}
+	if dashboardZoomUsesFixedHeight(line) {
+		t.Fatal("line tile falling back to a table was classified as fixed-height")
+	}
+	view := &dashboardView{
+		tiles: []*tileRenderState{line}, focus: 0, zoomed: true, zoomScroll: 1 << 20,
+	}
+	screen := ansi.Strip(view.renderZoomedTile(80, 20))
+	if !strings.Contains(screen, "row-0249") || view.zoomScroll <= 200 {
+		t.Fatalf("line tile table fallback cannot scroll beyond row 200: scroll=%d\n%s",
+			view.zoomScroll, screen)
+	}
+
+	for _, visualization := range []string{"scatterplot", "histogram"} {
+		state := &tileRenderState{
+			entry: catalog.DashboardTileEntry{ID: "table-fallback", Tile: catalog.DashboardTile{
+				Type: "data", Visualization: visualization,
+			}},
+			records: records,
+		}
+		if dashboardZoomUsesFixedHeight(state) {
+			t.Errorf("%s tile falling back to a table was classified as fixed-height", visualization)
+		}
+	}
+}
+
+func TestDashboardZoomRenderNeverOffersEnterToZoom(t *testing.T) {
+	pinSnapshotClock(t)
+	view := dashboardGalleryView(t)
+	for index, slug := range dashboardGallerySlugs {
+		view.focus = index
+		view.zoomScroll = 0
+		screen := ansi.Strip(view.renderZoomedTile(100, 30))
+		if strings.Contains(screen, "enter to zoom") {
+			t.Errorf("%s zoom render asks the user to enter zoom:\n%s", slug, screen)
+		}
+	}
+}
+
+func TestDashboardZoomTitleFitsWideAndNarrowViewports(t *testing.T) {
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Type: "data", Title: strings.Repeat("界", 60), Visualization: "table",
+		}},
+	}
+	view := &dashboardView{tiles: []*tileRenderState{state}, focus: 0, zoomed: true}
+	for _, size := range []struct {
+		width  int
+		height int
+	}{{width: 80, height: 24}, {width: 30, height: 8}} {
+		screen := ansi.Strip(view.renderZoomedTile(size.width, size.height))
+		lines := strings.Split(screen, "\n")
+		if len(lines) == 0 {
+			t.Fatalf("zoom at %dx%d rendered no title", size.width, size.height)
+		}
+		for i, line := range lines {
+			if got := ansi.StringWidth(line); got > size.width {
+				t.Errorf("zoom at %dx%d line %d has width %d:\n%s", size.width, size.height, i+1, got, screen)
+			}
+		}
+		if !strings.Contains(lines[0], "…") || !strings.Contains(lines[0], "[table]") {
+			t.Errorf("zoom at %dx%d did not title-truncate while retaining its badge:\n%s",
+				size.width, size.height, screen)
+		}
+	}
+}
+
+func TestDashboardZoomQueryNoticeWrapsAndKeepsMitigation(t *testing.T) {
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Type: "data", Visualization: "table",
+		}},
+		records:   []map[string]any{{"value": "1"}},
+		hasLoaded: true,
+		queryNotices: []exec.QueryNotification{{
+			Severity:         "WARNING",
+			NotificationType: "SCAN_LIMIT_GBYTES",
+		}},
+	}
+	lines := renderTileBody(state, 76, 8, true)
+	if len(lines) < 3 ||
+		!strings.Contains(ansi.Strip(lines[0]), "⚠ partial result") {
+		t.Fatalf("zoom query notice did not wrap to preserve its mitigation:\n%s",
+			ansi.Strip(strings.Join(lines, "\n")))
+	}
+	notice := strings.Join(strings.Fields(ansi.Strip(strings.Join(lines[:2], " "))), " ")
+	if !strings.Contains(notice, "narrow the timeframe (t) to scan less") {
+		t.Fatalf("wrapped query notice lost its mitigation: %q", notice)
+	}
+}
+
 func TestDashboardGalleryZoomShowsChartAxesAndLegend(t *testing.T) {
+	pinSnapshotClock(t)
 	v := dashboardGalleryView(t)
 	timeseriesSlugs := []string{
 		"line-multi", "line-multi-legend", "area-series", "bar-series", "band-series", "heatmap-timeseries",

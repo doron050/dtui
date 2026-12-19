@@ -468,7 +468,7 @@ func TestDashboardDispatchDropsTilesPushedPastLookahead(t *testing.T) {
 		rows[i] = map[string]any{"name": fmt.Sprintf("row-%d", i), "value": fmt.Sprint(i)}
 	}
 	cmd := v.handleData(dataMsg{
-		owner:   dashTileOwner{v: v, idx: 0},
+		owner:   dashTileOwner{v: v, idx: 0, dispatchID: v.tiles[0].loadingDispatchID},
 		seq:     v.seq,
 		records: rows,
 	})
@@ -684,6 +684,7 @@ func TestDashboardSuspendCancelsAndResumesVisibleTiles(t *testing.T) {
 }
 
 func TestDashboardVariableEditRequeriesOnlyDependents(t *testing.T) {
+	pinSnapshotClock(t)
 	var queries []string
 	v := newDashboardVariableTestView(t, func(dql string) ([]map[string]any, error) {
 		queries = append(queries, dql)
@@ -720,6 +721,67 @@ func TestDashboardVariableEditRequeriesOnlyDependents(t *testing.T) {
 	}
 	if !v.tiles[0].hasLoaded || !v.tiles[1].hasLoaded || !v.tiles[2].hasLoaded {
 		t.Fatal("loaded tiles were not available after dependent re-query")
+	}
+}
+
+func TestDashboardStaleTileCompletionDoesNotReleaseCurrentQuery(t *testing.T) {
+	queryCount := 0
+	v := newDashboardView(&dataSource{
+		runFn: func(string) ([]map[string]any, error) {
+			queryCount++
+			return []map[string]any{{"count": fmt.Sprint(queryCount)}}, nil
+		},
+	}, "dashboard-stale-completion", "Stale completion", nil, catalog.DefaultTimeframe)
+	v.doc = syntheticDashboardDoc(t, 1)
+	v.buildTiles()
+	v.Update(bodySizeMsg{width: 80, height: 24})
+	v.beginGeneration()
+
+	runQuery := func(cmd tea.Cmd) dataMsg {
+		t.Helper()
+		var run func(tea.Cmd) dataMsg
+		run = func(cmd tea.Cmd) dataMsg {
+			if cmd == nil {
+				t.Fatal("query command is nil")
+			}
+			switch msg := cmd().(type) {
+			case tea.BatchMsg:
+				if len(msg) != 1 {
+					t.Fatalf("query batch has %d commands, want one", len(msg))
+				}
+				return run(msg[0])
+			case dataMsg:
+				return msg
+			default:
+				t.Fatalf("query command returned %T, want dataMsg", msg)
+				return dataMsg{}
+			}
+		}
+		return run(cmd)
+	}
+
+	firstResult := runQuery(v.dispatchPendingVarsOrTiles())
+	v.Update(firstResult)
+	state := v.tiles[0]
+	state.hasLoaded = false
+	state.records = nil
+	secondResult := runQuery(v.scheduleVisibleTiles(nil))
+	if !state.loading || v.inFlight != 1 {
+		t.Fatalf("second query state: loading=%t inFlight=%d, want true/1", state.loading, v.inFlight)
+	}
+
+	firstResult.records = []map[string]any{{"count": "stale"}}
+	v.Update(firstResult)
+	if !state.loading || v.inFlight != 1 || state.hasLoaded || len(state.records) != 0 {
+		t.Fatalf("stale completion changed current query state: loading=%t inFlight=%d loaded=%t records=%v",
+			state.loading, v.inFlight, state.hasLoaded, state.records)
+	}
+
+	v.Update(secondResult)
+	if state.loading || v.inFlight != 0 || !state.hasLoaded ||
+		catalog.Str(state.records[0], "count") != "2" {
+		t.Fatalf("current completion was not consumed: loading=%t inFlight=%d loaded=%t records=%v",
+			state.loading, v.inFlight, state.hasLoaded, state.records)
 	}
 }
 
@@ -1034,7 +1096,7 @@ func TestDashboardVariableEditRedispatchesPendingQueriesAndIgnoresStaleResults(t
 	_ = oldCommand
 
 	v.Update(dataMsg{
-		owner:   dashVarOwner{v: v, key: "Independent"},
+		owner:   dashVarOwner{v: v, key: "Independent", dispatchID: v.varByKey["Independent"].loadingDispatchID},
 		seq:     oldGeneration,
 		records: []map[string]any{{"independent_option": "stale-result"}},
 	})

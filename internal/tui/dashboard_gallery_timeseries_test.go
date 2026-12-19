@@ -81,8 +81,10 @@ func TestDashboardTimeSeriesAndBandRegressions(t *testing.T) {
 
 	area := dashboardGalleryTileState(t, "area-series")
 	areaText := ansi.Strip(strings.Join(renderTimeseriesTile(area, 156, 12, true), "\n"))
+	timeframe := area.records[0]["timeframe"].(map[string]any)
+	areaStart, areaEnd := dashboardTimeframeAxisLabels(timeframe["start"].(string), timeframe["end"].(string))
 	_, intervalEnd := dashboardTimeframeAxisLabels("2026-12-13T23:00:00Z", "2026-12-13T23:05:00Z")
-	if !strings.Contains(areaText, start) || !strings.Contains(areaText, end) ||
+	if !strings.Contains(areaText, areaStart) || !strings.Contains(areaText, areaEnd) ||
 		strings.Contains(areaText, intervalEnd) {
 		t.Errorf("timeseries endpoints should use timeframe start/end, not start plus interval:\n%s", areaText)
 	}

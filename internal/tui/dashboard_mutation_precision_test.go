@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"math"
 	"math/bits"
 	"slices"
@@ -240,12 +241,13 @@ func TestDashboardDataMessagesKeepBoundsAndCounters(t *testing.T) {
 			def:                catalog.DashboardVariable{Key: "query", Type: "query"},
 			loading:            true,
 			loadingFingerprint: "fingerprint",
+			loadingDispatchID:  1,
 		}
 		view.vars = []*dashVarState{vs}
 		view.varByKey = map[string]*dashVarState{"query": vs}
 		view.handleData(dataMsg{
 			seq:   view.seq,
-			owner: dashVarOwner{v: view, key: "query"},
+			owner: dashVarOwner{v: view, key: "query", dispatchID: 1},
 		})
 		if view.inFlight != 0 || vs.loading || !vs.resolved {
 			t.Errorf("variable completion left inFlight=%d loading=%t resolved=%t",
@@ -257,6 +259,8 @@ func TestDashboardDataMessagesKeepBoundsAndCounters(t *testing.T) {
 		view := newView()
 		view.doc = &catalog.DashboardDoc{}
 		view.tiles = []*tileRenderState{{
+			loading:           true,
+			loadingDispatchID: 1,
 			entry: catalog.DashboardTileEntry{
 				Tile: catalog.DashboardTile{Type: "markdown"},
 			},
@@ -264,7 +268,7 @@ func TestDashboardDataMessagesKeepBoundsAndCounters(t *testing.T) {
 		view.tileQueriesPrepared = true
 		view.handleData(dataMsg{
 			seq:   view.seq,
-			owner: dashTileOwner{v: view, idx: 0},
+			owner: dashTileOwner{v: view, idx: 0, dispatchID: 1},
 		})
 		if view.inFlight != 0 || !view.tiles[0].hasLoaded {
 			t.Errorf("tile completion left inFlight=%d loaded=%t",
@@ -555,7 +559,7 @@ func TestDashboardVerticalCategoriesAndPercentageOmissionBoundaries(t *testing.T
 		},
 	}
 	columns := renderCategoricalBarTile(vertical, 40, 6, true)
-	wantFilled := []int{12, 12, 24, 24, 36}
+	wantFilled := []int{0, 12, 12, 24, 36}
 	if len(columns) < len(wantFilled) {
 		t.Fatalf("vertical category chart has %d plot rows: %q", len(columns), columns)
 	}
@@ -899,7 +903,7 @@ func TestDashboardCategoricalInferenceAndStackedLayouts(t *testing.T) {
 	columns := renderCategoricalColumns(items, fields, catalog.DashboardCategoricalChartCfg{
 		GroupMode: "stacked",
 	}, catalog.DashboardVizSettings{}, 40, 6, true)
-	wantCells := []int{12, 12, 24, 24}
+	wantCells := []int{0, 19, 19, 38}
 	if len(columns) < len(wantCells) {
 		t.Fatalf("stacked columns have %d plot rows: %q", len(columns), columns)
 	}
@@ -958,6 +962,105 @@ func TestDashboardHistogramFallbackAndEmptyBucketCases(t *testing.T) {
 	}
 }
 
+func TestDashboardHistogramLabelsShareBarColumnsInGridAndZoom(t *testing.T) {
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Visualization: "histogram",
+			VisualizationSettings: catalog.DashboardVizSettings{
+				Histogram: &catalog.DashboardHistogram{DataMappings: []catalog.DashboardHistogramMapping{
+					{RangeAxis: "range", ValueAxis: "count"},
+				}},
+			},
+		}},
+	}
+	for i := range 18 {
+		start, end := fmt.Sprintf("bucket-%02d", i), fmt.Sprintf("bucket-%02d", i+1)
+		state.records = append(state.records, map[string]any{
+			"range": map[string]any{"start": start, "end": end},
+			"count": i + 1,
+		})
+	}
+
+	var gridLabelStarts []int
+	for _, zoomed := range []bool{false, true} {
+		lines := renderHistogramTile(state, 64, 10, zoomed)
+		barRuns := dashboardHistogramTextRuns(ansi.Strip(lines[len(lines)-3]), func(r rune) bool { return r == '█' })
+		labelLine := ansi.Strip(lines[len(lines)-2])
+		labelRuns := dashboardHistogramTextRuns(labelLine, func(r rune) bool { return r != ' ' })
+		if len(labelRuns) == 0 || len(labelRuns) >= len(barRuns) {
+			t.Fatalf("zoomed=%t labels were not thinned: %q", zoomed, labelLine)
+		}
+		if strings.Contains(labelLine, "…") {
+			t.Errorf("zoomed=%t histogram labels were truncated: %q", zoomed, labelLine)
+		}
+		previousEnd := -1
+		for _, label := range labelRuns {
+			if label.start+label.width > 64 || label.start < previousEnd {
+				t.Errorf("zoomed=%t histogram labels overlap or do not fit: %q", zoomed, labelLine)
+			}
+			previousEnd = label.start + label.width
+			matchesBar := false
+			for _, bar := range barRuns {
+				if label.start == bar.start {
+					matchesBar = true
+					break
+				}
+			}
+			if !matchesBar {
+				t.Errorf("zoomed=%t label at column %d does not align with a bar: %q",
+					zoomed, label.start, labelLine)
+			}
+		}
+		if len(barRuns) == 0 || labelRuns[len(labelRuns)-1].start == barRuns[len(barRuns)-1].start {
+			t.Errorf("zoomed=%t labeled a bin whose label cannot fit: %q", zoomed, labelLine)
+		}
+		starts := make([]int, len(labelRuns))
+		for i, run := range labelRuns {
+			starts[i] = run.start
+		}
+		switch {
+		case !zoomed:
+			gridLabelStarts = starts
+		case len(starts) != len(gridLabelStarts):
+			t.Errorf("grid label starts %v differ from zoom starts %v", gridLabelStarts, starts)
+		default:
+			for i := range starts {
+				if starts[i] != gridLabelStarts[i] {
+					t.Errorf("grid label starts %v differ from zoom starts %v", gridLabelStarts, starts)
+					break
+				}
+			}
+		}
+	}
+}
+
+type dashboardHistogramTextRun struct {
+	start int
+	width int
+}
+
+func dashboardHistogramTextRuns(text string, isActive func(rune) bool) []dashboardHistogramTextRun {
+	var runs []dashboardHistogramTextRun
+	column, runStart, runWidth := 0, -1, 0
+	for _, char := range text {
+		width := ansi.StringWidth(string(char))
+		if isActive(char) {
+			if runStart < 0 {
+				runStart = column
+			}
+			runWidth += width
+		} else if runStart >= 0 {
+			runs = append(runs, dashboardHistogramTextRun{start: runStart, width: runWidth})
+			runStart, runWidth = -1, 0
+		}
+		column += width
+	}
+	if runStart >= 0 {
+		runs = append(runs, dashboardHistogramTextRun{start: runStart, width: runWidth})
+	}
+	return runs
+}
+
 func TestDashboardHeatmapConstantAndTimeseriesNullCells(t *testing.T) {
 	constant := &tileRenderState{
 		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
@@ -993,17 +1096,21 @@ func TestDashboardHeatmapConstantAndTimeseriesNullCells(t *testing.T) {
 	if len(cpu) <= valueStart || cpu[valueStart] != ' ' || cpu[len(cpu)-1] != '▓' {
 		t.Errorf("timeseries heatmap did not preserve a null gap and the positive CPU value: %q", lines[0])
 	}
-	for _, cell := range cpu[valueStart : len(cpu)-1] {
-		if cell != ' ' {
-			t.Errorf("timeseries heatmap filled a null CPU cell: %q", lines[0])
+	for i, cell := range cpu[valueStart:] {
+		if i < 9 && cell != ' ' {
+			t.Errorf("timeseries heatmap filled a zero or null CPU bucket: %q", lines[0])
+			break
+		}
+		if i >= 9 && cell != '▓' {
+			t.Errorf("timeseries heatmap did not repeat the positive CPU bucket: %q", lines[0])
 			break
 		}
 	}
 	if len(memory) <= valueStart || memory[valueStart] != '░' ||
 		memory[len(memory)-1] != '█' ||
-		!strings.ContainsRune(string(memory), '▒') ||
-		!strings.ContainsRune(string(memory), '▓') {
-		t.Errorf("timeseries heatmap did not scale the second series across its row: %q", lines[1])
+		strings.ContainsRune(string(memory), '▒') ||
+		strings.ContainsRune(string(memory), '▓') {
+		t.Errorf("timeseries heatmap interpolated between source buckets: %q", lines[1])
 	}
 
 	allNull := &tileRenderState{
@@ -1014,6 +1121,31 @@ func TestDashboardHeatmapConstantAndTimeseriesNullCells(t *testing.T) {
 	}
 	if got := ansi.Strip(strings.Join(renderTimeseriesHeatmap(allNull, 20, 4, true), "\n")); got != "∅ no timeseries values" {
 		t.Errorf("all-null timeseries heatmap = %q", got)
+	}
+}
+
+func TestDashboardTimeseriesHeatmapRepeatsBucketsWithoutWideningNulls(t *testing.T) {
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Visualization: "heatmap"}},
+		records: []map[string]any{{
+			"service":  "checkout",
+			"requests": []any{"1", nil, "9"},
+		}},
+	}
+	lines := renderTimeseriesHeatmap(state, 20, 8, false)
+	if len(lines) != 1 {
+		t.Fatalf("heatmap rows = %d, want one: %q", len(lines), lines)
+	}
+	cells := []rune(ansi.Strip(lines[0]))[7:]
+	nullCells := 0
+	for _, cell := range cells {
+		if cell == ' ' {
+			nullCells++
+		}
+	}
+	if nullCells != 6 {
+		t.Fatalf("nearest-neighbour heatmap has %d null cells, want the six cells for one bucket: %q",
+			nullCells, ansi.Strip(lines[0]))
 	}
 }
 
@@ -1322,7 +1454,7 @@ func TestDashboardGroupedColumnsFitTheWidthAndOmitOverflow(t *testing.T) {
 	}
 	lines := renderCategoricalColumns(items, []string{"errors", "requests"},
 		catalog.DashboardCategoricalChartCfg{}, catalog.DashboardVizSettings{}, 8, 6, true)
-	wantFilled := []int{1, 1, 2, 2}
+	wantFilled := []int{0, 1, 2, 2}
 	if len(lines) != 6 {
 		t.Fatalf("narrow grouped columns have %d lines, want 4 plot rows, labels and legend: %q", len(lines), lines)
 	}
@@ -1444,7 +1576,7 @@ func TestDashboardStackedColumnsAssignExactSeriesBoundary(t *testing.T) {
 	}
 	topSeries := theme.SeriesAt(1).Render(strings.Repeat("█", 7))
 	lowerSeries := theme.SeriesAt(0).Render(strings.Repeat("█", 7))
-	if !strings.Contains(lines[0], topSeries) || strings.Contains(lines[0], lowerSeries) ||
+	if !strings.Contains(lines[1], topSeries) || strings.Contains(lines[1], lowerSeries) ||
 		!strings.Contains(lines[2], lowerSeries) || strings.Contains(lines[2], topSeries) {
 		t.Errorf("stacked column cells at the exact series boundary have the wrong owner:\n%q", lines[:4])
 	}

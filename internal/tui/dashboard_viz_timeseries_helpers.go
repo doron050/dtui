@@ -46,6 +46,19 @@ func extractTimeframeLabels(rec map[string]any) (string, string) {
 	return dashboardTimeframeAxisLabels(catalog.Str(tf, "start"), catalog.Str(tf, "end"))
 }
 
+func dashboardTimeframeDuration(rec map[string]any) (time.Duration, bool) {
+	tf, ok := rec["timeframe"].(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	start, startErr := time.Parse(time.RFC3339Nano, catalog.Str(tf, "start"))
+	end, endErr := time.Parse(time.RFC3339Nano, catalog.Str(tf, "end"))
+	if startErr != nil || endErr != nil || end.Before(start) {
+		return 0, false
+	}
+	return end.Sub(start), true
+}
+
 func dashboardTimeframeAxisLabels(start, end string) (string, string) {
 	startTime, startErr := time.Parse(time.RFC3339Nano, start)
 	endTime, endErr := time.Parse(time.RFC3339Nano, end)
@@ -92,6 +105,29 @@ func resampleSeries(vals []float64, target int) []float64 {
 		}
 		fraction := position - float64(lower)
 		out[i] = math.FMA(fraction, vals[upper]-vals[lower], vals[lower])
+	}
+	return out
+}
+
+func resampleSeriesNearestNeighbor(vals []float64, target int) []float64 {
+	if len(vals) == 0 || target <= 0 {
+		return nil
+	}
+	if target == 1 {
+		return []float64{vals[len(vals)-1]}
+	}
+	if len(vals) == 1 {
+		out := make([]float64, target)
+		for i := range out {
+			out[i] = vals[0]
+		}
+		return out
+	}
+	out := make([]float64, target)
+	step := float64(len(vals)-1) / float64(target-1)
+	for i := range target {
+		index := int(math.Round(float64(i) * step))
+		out[i] = vals[index]
 	}
 	return out
 }

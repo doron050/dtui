@@ -36,6 +36,29 @@ func TestDashboardVerticalBarsUseWideGroupsAndShowValues(t *testing.T) {
 	}
 }
 
+func TestDashboardVerticalZoomUsesAvailableWidthAndShowsMaxLabels(t *testing.T) {
+	for _, tc := range []struct {
+		slug     string
+		maxLabel string
+	}{
+		{slug: "bars-vertical-grouped", maxLabel: "90"},
+		{slug: "bars-vertical-stacked", maxLabel: "102"},
+	} {
+		t.Run(tc.slug, func(t *testing.T) {
+			state := dashboardGalleryTileState(t, tc.slug)
+			lines := renderCategoricalBarTile(state, 80, 12, true)
+			text := ansi.Strip(strings.Join(lines, "\n"))
+			if !strings.Contains(text, tc.maxLabel) {
+				t.Fatalf("zoom is missing max-value annotation %q:\n%s", tc.maxLabel, text)
+			}
+			if got := ansi.StringWidth(ansi.Strip(lines[0])); got < 70 {
+				t.Fatalf("zoom bars use only %d columns of 80, want proportional group widths:\n%s",
+					got, text)
+			}
+		})
+	}
+}
+
 func TestDashboardVerticalColumnsScaleAgainstHiddenCategories(t *testing.T) {
 	lines := renderCategoricalColumns(
 		[]dashboardCategory{
@@ -181,10 +204,11 @@ func TestDashboardPieSliceWidthsHandleLimitsAndRemainders(t *testing.T) {
 }
 
 func TestDashboardTimeseriesHeatmapFillsWidthAndShowsTimeEndpoints(t *testing.T) {
+	pinSnapshotClock(t)
 	state := dashboardGalleryTileState(t, "heatmap-timeseries")
 	lines := renderTimeseriesHeatmap(state, 80, 8, false)
 	text := ansi.Strip(strings.Join(lines, "\n"))
-	for _, want := range []string{"Dec 13 23:00", "Dec 14 00:10"} {
+	for _, want := range []string{"Dec 13 23:00", "Dec 14 01:00"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("timeseries heatmap is missing endpoint %q:\n%s", want, text)
 		}
@@ -208,12 +232,15 @@ func TestDashboardScatterplotUsesVisibleMarkersAndCompactAxes(t *testing.T) {
 			t.Errorf("scatterplot is missing axis detail %q:\n%s", want, text)
 		}
 	}
+	canvasRows := len(lines) - 2
+	middleRow := canvasRows / 2
+	middleValue := 2.05 - float64(middleRow)/float64(canvasRows-1)*2.05
 	for _, tc := range []struct {
 		line  int
 		label string
 	}{
 		{line: 1, label: catalog.FormatDashboardAxisNumber(2.05, nil)},
-		{line: 4, label: catalog.FormatDashboardAxisNumber(1.025, nil)},
+		{line: 1 + middleRow, label: catalog.FormatDashboardAxisNumber(middleValue, nil)},
 		{line: 6, label: catalog.FormatDashboardAxisNumber(0, nil)},
 	} {
 		if !strings.Contains(ansi.Strip(lines[tc.line]), tc.label) {
@@ -227,6 +254,81 @@ func TestDashboardScatterplotUsesVisibleMarkersAndCompactAxes(t *testing.T) {
 		if got := ansi.StringWidth(line); got > 80 {
 			t.Errorf("scatterplot line width = %d, max is 80: %q", got, line)
 		}
+	}
+}
+
+func TestDashboardBandMidpointLabelMatchesRasterRow(t *testing.T) {
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Visualization: "bandChart",
+			VisualizationSettings: catalog.DashboardVizSettings{
+				ChartSettings: &catalog.DashboardChartCfg{
+					FieldMapping: &catalog.DashboardChartFieldMapping{
+						LeftAxisValues: []string{"avg"},
+						Lower:          "lo",
+						Upper:          "hi",
+					},
+				},
+			},
+		}},
+		records: []map[string]any{{
+			"lo":  []any{"0", "0"},
+			"avg": []any{"5", "5"},
+			"hi":  []any{"10", "10"},
+		}},
+	}
+	lines := renderBandChartTile(state, 80, 7, true)
+	const canvasRows = 6
+	middleRow := canvasRows / 2
+	middleValue := 10 - float64(middleRow)/float64(canvasRows-1)*10
+	if got := ansi.Strip(lines[middleRow]); !strings.Contains(got, catalog.FormatDashboardAxisNumber(middleValue, nil)) {
+		t.Fatalf("band midpoint row %d does not label its raster value %g: %q", middleRow, middleValue, got)
+	}
+}
+
+func TestDashboardBandAndScatterAxisLabelsCompactLongUnits(t *testing.T) {
+	unit := catalog.DashboardUnitOverride{Suffix: "operations per second"}
+	band := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Visualization: "bandChart",
+			VisualizationSettings: catalog.DashboardVizSettings{
+				UnitsOverrides: []catalog.DashboardUnitOverride{{Identifier: "avg", Suffix: unit.Suffix}},
+				ChartSettings: &catalog.DashboardChartCfg{
+					FieldMapping: &catalog.DashboardChartFieldMapping{
+						LeftAxisValues: []string{"avg"},
+						Lower:          "lo",
+						Upper:          "hi",
+					},
+				},
+			},
+		}},
+		records: []map[string]any{{
+			"lo":  []any{"10000000", "10000000"},
+			"avg": []any{"12345678", "12345678"},
+			"hi":  []any{"20000000", "20000000"},
+		}},
+	}
+	bandLines := renderBandChartTile(band, 80, 7, true)
+	if got := ansi.Strip(bandLines[0]); !strings.Contains(got, "20Mops") || strings.Contains(got, "…") {
+		t.Fatalf("band axis did not compact its long unit and number: %q", got)
+	}
+
+	scatter := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Visualization: "scatterplot",
+			VisualizationSettings: catalog.DashboardVizSettings{
+				DataMapping:    &catalog.DashboardDataMapping{X: "x", Y: "y"},
+				UnitsOverrides: []catalog.DashboardUnitOverride{{Identifier: "y", Suffix: unit.Suffix}},
+			},
+		}},
+		records: []map[string]any{
+			{"x": 0.0, "y": 10_000_000.0},
+			{"x": 1.0, "y": 20_000_000.0},
+		},
+	}
+	scatterLines := renderScatterplotTile(scatter, 80, 8, false)
+	if got := ansi.Strip(scatterLines[1]); !strings.Contains(got, "20Mops") || strings.Contains(got, "…") {
+		t.Fatalf("scatter axis did not compact its long unit and number: %q", got)
 	}
 }
 

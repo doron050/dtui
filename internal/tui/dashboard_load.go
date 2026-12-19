@@ -400,11 +400,14 @@ func (v *dashboardView) dispatchPendingVarsOrTiles() tea.Cmd {
 		}
 		vs.loading = true
 		vs.loadingFingerprint = fingerprint
+		vs.loadingDispatchID = v.nextQueryDispatchID()
 		v.inFlight++
 		v.variableQueriesRun++
 		varMap := catalog.WithTimeframeVars(v.resolvedVarMap(), start, end)
 		q := catalog.SubstituteVariables(vs.def.Input, varMap)
-		cmds = append(cmds, v.ds.queryWithOptsContext(v.generationCtx, dashVarOwner{v: v, key: vs.def.Key}, v.seq, q, queryOpts{
+		cmds = append(cmds, v.ds.queryWithOptsContext(v.generationCtx, dashVarOwner{
+			v: v, key: vs.def.Key, dispatchID: vs.loadingDispatchID,
+		}, v.seq, q, queryOpts{
 			maxRecords:     1000,
 			timeframeStart: start,
 			timeframeEnd:   end,
@@ -640,6 +643,7 @@ func (v *dashboardView) dispatchTiles() tea.Cmd {
 		st.loading = true
 		st.loadingSince = catalog.Now()
 		st.loadingFingerprint = st.queryFingerprint
+		st.loadingDispatchID = v.nextQueryDispatchID()
 		v.invalidateTileRangeCache()
 		v.inFlight++
 
@@ -651,7 +655,9 @@ func (v *dashboardView) dispatchTiles() tea.Cmd {
 			segments:       st.segments,
 			segmentsSet:    true,
 		}
-		cmds = append(cmds, v.ds.queryWithOptsContext(v.generationCtx, dashTileOwner{v: v, idx: idx}, v.seq, st.dql, qopts))
+		cmds = append(cmds, v.ds.queryWithOptsContext(v.generationCtx, dashTileOwner{
+			v: v, idx: idx, dispatchID: st.loadingDispatchID,
+		}, v.seq, st.dql, qopts))
 	}
 	return tea.Batch(cmds...)
 }

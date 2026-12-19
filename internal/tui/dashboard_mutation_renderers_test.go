@@ -173,7 +173,7 @@ func TestDashboardGridRendererFallbackAndBoundaryValues(t *testing.T) {
 	if !strings.Contains(scatterText, "elapsed 0 → 10") ||
 		!strings.Contains(scatterText, "rate") ||
 		!strings.Contains(scatterText, "10") ||
-		!strings.Contains(scatterText, "5") ||
+		!strings.Contains(scatterText, "3.33") ||
 		!strings.Contains(scatterText, "0") {
 		t.Errorf("scatterplot ignored inferred fields or custom axes:\n%s", scatterText)
 	}

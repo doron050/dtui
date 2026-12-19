@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -103,11 +104,12 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 		}
 	}
 	if chartH < 1 {
-		var out []string
-		if hint != "" {
-			out = append(out, theme.Dim.Render(hint))
-		}
-		return clampLines(out, maxLines)
+		axisLines = 0
+		hint = ""
+		dropLegend = true
+		useCompactLegend = false
+		compactLegend = nil
+		chartH = maxLines
 	}
 	chartH = dashboardChartCanvasHeight(chartH, zoomed)
 
@@ -174,7 +176,7 @@ func renderTimeseriesTile(st *tileRenderState, width, maxLines int, zoomed bool)
 	}
 
 	if axisLines > 0 {
-		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabels(startLbl, endLbl, chartW)))
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabelsForRecord(startLbl, endLbl, chartW, st.records[0])))
 	}
 
 	if showLegend && !dropLegend {
@@ -228,10 +230,58 @@ func dashboardCompactSeriesLegend(series []dashSeries, width int) []string {
 
 func dashboardTimeAxisLabels(start, end string, width int) string {
 	width = max(1, width)
-	start = ansi.Truncate(start, max(1, width/2), "…")
-	end = ansi.Truncate(end, max(1, width-ansi.StringWidth(start)), "…")
+	duration := time.Duration(-1)
+	if startTime, endTime, ok := dashboardTimeAxisDateTimes(start, end); ok {
+		duration = endTime.Sub(startTime)
+	}
+	return dashboardTimeAxisLabelsWithDuration(start, end, width, duration)
+}
+
+func dashboardTimeAxisLabelsForRecord(start, end string, width int, record map[string]any) string {
+	if duration, ok := dashboardTimeframeDuration(record); ok {
+		return dashboardTimeAxisLabelsWithDuration(start, end, width, duration)
+	}
+	return dashboardTimeAxisLabels(start, end, width)
+}
+
+func dashboardTimeAxisLabelsWithDuration(start, end string, width int, duration time.Duration) string {
+	width = max(1, width)
+	if start == "" {
+		start, end = end, ""
+	}
+	if ansi.StringWidth(start)+ansi.StringWidth(end)+1 > width {
+		if startTime, endTime, ok := dashboardTimeAxisDateTimes(start, end); ok && duration >= 0 {
+			if duration <= 24*time.Hour {
+				start, end = startTime.Format("15:04"), endTime.Format("15:04")
+			} else {
+				start, end = startTime.Format("Jan 2"), endTime.Format("Jan 2")
+			}
+		}
+	}
+	if start == end {
+		end = ""
+	}
+	if end != "" && ansi.StringWidth(start)+ansi.StringWidth(end)+1 > width {
+		end = ""
+	}
+	if ansi.StringWidth(start) > width {
+		start = ansi.Truncate(start, width, "…")
+	}
 	gap := max(0, width-ansi.StringWidth(start)-ansi.StringWidth(end))
 	return start + strings.Repeat(" ", gap) + end
+}
+
+func dashboardTimeAxisDateTimes(start, end string) (time.Time, time.Time, bool) {
+	const layout = "Jan 02 15:04"
+	startTime, startErr := time.Parse(layout, start)
+	endTime, endErr := time.Parse(layout, end)
+	if startErr != nil || endErr != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	if endTime.Before(startTime) {
+		endTime = endTime.AddDate(1, 0, 0)
+	}
+	return startTime, endTime, true
 }
 
 func extractTimeseries(records []map[string]any, vs catalog.DashboardVizSettings) []dashSeries {

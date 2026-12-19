@@ -15,13 +15,15 @@ import (
 type dashDocOwner struct{ v *dashboardView }
 
 type dashVarOwner struct {
-	v   *dashboardView
-	key string
+	v          *dashboardView
+	key        string
+	dispatchID uint64
 }
 
 type dashTileOwner struct {
-	v   *dashboardView
-	idx int
+	v          *dashboardView
+	idx        int
+	dispatchID uint64
 }
 
 type dashVarState struct {
@@ -32,6 +34,7 @@ type dashVarState struct {
 	queryFingerprint   string
 	loadingFingerprint string
 	loadedFingerprint  string
+	loadingDispatchID  uint64
 	resolved           bool
 	loading            bool
 	err                error
@@ -93,6 +96,7 @@ type dashboardView struct {
 	tileRangeCache      dashboardViewportCache
 	tileQueue           []int
 	inFlight            int
+	queryDispatchID     uint64
 	markdownInFlight    int
 	variableQueriesRun  int
 	tileQueriesPrepared bool
@@ -114,6 +118,11 @@ type dashboardView struct {
 	seq                int
 	documentGeneration uint64
 	markdownStyle      string
+}
+
+func (v *dashboardView) nextQueryDispatchID() uint64 {
+	v.queryDispatchID++
+	return v.queryDispatchID
 }
 
 func newDashboardView(ds *dataSource, id, name string, rec map[string]any, tf catalog.Timeframe) *dashboardView {
@@ -452,9 +461,11 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 			return nil
 		}
 		vs := v.varByKey[owner.key]
-		if vs == nil {
+		if vs == nil || !vs.loading || owner.dispatchID == 0 ||
+			vs.loadingDispatchID != owner.dispatchID {
 			return nil
 		}
+		vs.loadingDispatchID = 0
 		if v.inFlight > 0 {
 			v.inFlight--
 		}
@@ -477,6 +488,11 @@ func (v *dashboardView) handleData(msg dataMsg) tea.Cmd {
 			return nil
 		}
 		st := v.tiles[owner.idx]
+		if !st.loading || owner.dispatchID == 0 ||
+			st.loadingDispatchID != owner.dispatchID {
+			return nil
+		}
+		st.loadingDispatchID = 0
 		st.loading = false
 		st.hasLoaded = true
 		st.loadedFingerprint = st.loadingFingerprint

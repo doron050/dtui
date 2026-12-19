@@ -34,6 +34,7 @@ type tileRenderState struct {
 	queryFingerprint   string
 	loadingFingerprint string
 	loadedFingerprint  string
+	loadingDispatchID  uint64
 	showSegmentBadge   bool
 	timeframeLabel     string
 	timeframeBadge     string
@@ -147,19 +148,19 @@ func renderTileBody(st *tileRenderState, width, maxLines int, zoomed bool) []str
 			}
 			return fitDashboardLines([]string{theme.Dim.Render("∅ no data in timeframe")}, width, maxLines)
 		}
-		noticeText := ""
+		var noticeLines []string
 		if zoomed {
 			if notice, ok := noticeFor(st.queryNotices); ok {
-				noticeText = "⚠ " + notice.text
+				noticeLines = wrapDashboardNotice("⚠ "+notice.text, width, theme.Error.Render)
 			}
 		}
 		renderMaxLines := maxLines
-		if noticeText != "" {
-			renderMaxLines = max(1, renderMaxLines-1)
+		if len(noticeLines) > 0 {
+			renderMaxLines = max(1, renderMaxLines-len(noticeLines))
 		}
 		lines := renderDataTile(st, width, renderMaxLines, zoomed)
-		if noticeText != "" {
-			lines = append([]string{theme.Error.Render(noticeText)}, lines...)
+		if len(noticeLines) > 0 {
+			lines = append(noticeLines, lines...)
 		}
 		return fitDashboardLines(lines, width, maxLines)
 	default:
@@ -243,12 +244,27 @@ func dashboardZoomUsesFixedHeight(st *tileRenderState) bool {
 		return false
 	}
 	switch st.entry.Tile.Visualization {
-	case "lineChart", "areaChart", "bandChart", "heatmap", "scatterplot", "histogram",
-		"singleValue", "meterBar", "gauge", "pieChart", "donutChart":
+	case "lineChart", "areaChart", "bandChart":
+		return hasTimeseriesShape(st.records)
+	case "heatmap":
+		return hasTimeseriesShape(st.records) || dashboardHeatmapHasCells(st)
+	case "scatterplot":
+		xField, yField := dashboardScatterplotFields(st)
+		return xField != "" && yField != ""
+	case "histogram":
+		return dashboardHistogramHasBuckets(st)
+	case "singleValue", "meterBar", "gauge":
 		return true
 	case "barChart":
 		return hasTimeseriesShape(st.records)
+	case "pieChart", "donutChart":
+		_, valueField := pickCategoryValueCols(st.records)
+		return valueField != ""
 	case "categoricalBarChart":
+		categories, fields := dashboardCategories(st)
+		if len(categories) == 0 || len(fields) == 0 {
+			return false
+		}
 		settings := st.entry.Tile.VisualizationSettings.ChartSettings
 		return settings != nil && settings.CategoricalBarChartSettings != nil &&
 			strings.EqualFold(settings.CategoricalBarChartSettings.Layout, "vertical")
@@ -262,6 +278,89 @@ func dashboardChartCanvasHeight(height int, zoomed bool) int {
 		height = min(height, dashboardZoomChartMaxRows)
 	}
 	return max(1, height)
+}
+
+func dashboardCompactAxisLabel(value float64, unit *catalog.DashboardUnitOverride, width int) string {
+	if width < 1 {
+		return ""
+	}
+	label := catalog.FormatDashboardAxisNumber(value, unit)
+	if ansi.StringWidth(label) <= width {
+		return label
+	}
+	number := catalog.FormatDashboardAxisNumber(value, nil)
+	suffix := dashboardCompactAxisUnit(unit)
+	if suffix != "" {
+		label = number + suffix
+		if ansi.StringWidth(label) <= width {
+			return label
+		}
+	}
+	if ansi.StringWidth(number) <= width {
+		return number
+	}
+	for precision := 3; precision > 0; precision-- {
+		label = strconv.FormatFloat(value, 'g', precision, 64)
+		if ansi.StringWidth(label) <= width {
+			return label
+		}
+	}
+	return ""
+}
+
+func dashboardCompactAxisUnit(unit *catalog.DashboardUnitOverride) string {
+	if unit == nil {
+		return ""
+	}
+	switch strings.ToLower(unit.BaseUnit) {
+	case "nanosecond":
+		return "ns"
+	case "microsecond":
+		return "µs"
+	case "millisecond":
+		return "ms"
+	case "second":
+		return "s"
+	case "byte":
+		return "B"
+	case "kilobyte":
+		return "kB"
+	case "kibibyte":
+		return "KiB"
+	case "megabyte":
+		return "MB"
+	case "mebibyte":
+		return "MiB"
+	case "gigabyte":
+		return "GB"
+	case "gibibyte":
+		return "GiB"
+	case "percent":
+		return "%"
+	}
+	words := strings.Fields(strings.TrimSpace(unit.Suffix))
+	if len(words) == 0 {
+		return ""
+	}
+	if len(words) > 1 {
+		var abbreviation strings.Builder
+		for _, word := range words {
+			word = strings.Trim(word, "/-_")
+			if word != "" {
+				abbreviation.WriteRune([]rune(word)[0])
+			}
+		}
+		return strings.ToLower(abbreviation.String())
+	}
+	runes := []rune(words[0])
+	if len(runes) > 3 {
+		return string(runes[:3])
+	}
+	return words[0]
+}
+
+func dashboardPadAxisLabel(label string, width int) string {
+	return strings.Repeat(" ", max(0, width-ansi.StringWidth(label))) + label
 }
 
 func padRight(s string, w int) string {

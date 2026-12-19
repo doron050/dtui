@@ -197,6 +197,11 @@ func dashboardGridHeaderBadge(st *tileRenderState, innerW int, titleText string)
 		badge = renderBadge(strings.TrimPrefix(base, "unsupported viz ")+"?", false)
 	}
 	if ansi.StringWidth(badge) > badgeWidth {
+		if warning {
+			badge = "[⚠]"
+			titleReserve = max(1, innerW-ansi.StringWidth(badge)-1)
+			return badge, titleReserve
+		}
 		return "", innerW
 	}
 	return badge, titleReserve

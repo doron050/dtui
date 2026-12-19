@@ -14,23 +14,7 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if len(st.records) == 0 {
 		return []string{theme.Dim.Render("∅ no buckets")}
 	}
-	rangeField, valueField := "", ""
-	vs := st.entry.Tile.VisualizationSettings
-	if vs.Histogram != nil && len(vs.Histogram.DataMappings) > 0 {
-		rangeField = vs.Histogram.DataMappings[0].RangeAxis
-		valueField = vs.Histogram.DataMappings[0].ValueAxis
-	}
-	if valueField == "" {
-		_, valueField = pickCategoryValueCols(st.records)
-	}
-	if rangeField == "" {
-		for _, key := range sortedKeys(st.records[0]) {
-			if _, ok := st.records[0][key].(map[string]any); ok {
-				rangeField = key
-				break
-			}
-		}
-	}
+	rangeField, valueField := dashboardHistogramFields(st)
 	type bucket struct {
 		label string
 		value float64
@@ -99,25 +83,75 @@ func renderHistogramTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 		}
 		out = append(out, line.String())
 	}
-	var labels []string
-	for _, item := range buckets {
+	labels := make([]string, len(buckets))
+	longestLabelWidth := 0
+	for i, item := range buckets {
 		label := item.label
 		if compactRanges {
 			label = strings.ReplaceAll(strings.TrimSuffix(label, rangeUnit), "–", "-")
 		}
-		labels = append(labels, padRight(ansi.Truncate(label, labelCellW, "…"), labelCellW))
+		labels[i] = label
+		longestLabelWidth = max(longestLabelWidth, ansi.StringWidth(label))
 	}
-	separator := " "
-	if 1+len(labels)*(labelCellW+1) > width {
-		separator = ""
+	barPitch := barCellW + 1
+	labelEvery := max(1, (longestLabelWidth+barPitch-1)/barPitch)
+	var labelLine strings.Builder
+	labelColumn := 0
+	for i := 0; i < len(labels); i += labelEvery {
+		label := labels[i]
+		labelStart := 1 + i*barPitch
+		labelWidth := ansi.StringWidth(label)
+		if labelStart < labelColumn || labelStart+labelWidth > width {
+			continue
+		}
+		labelLine.WriteString(strings.Repeat(" ", labelStart-labelColumn))
+		labelLine.WriteString(label)
+		labelColumn = labelStart + labelWidth
 	}
-	out = append(out, " "+strings.Join(labels, separator))
+	out = append(out, labelLine.String())
 	axisLabel := valueField
 	if compactRanges {
 		axisLabel += " · " + rangeUnit + " bins"
 	}
 	out = append(out, " "+theme.Dim.Render(axisLabel))
 	return clampLines(out, maxLines)
+}
+
+func dashboardHistogramFields(st *tileRenderState) (string, string) {
+	if st == nil {
+		return "", ""
+	}
+	rangeField, valueField := "", ""
+	vs := st.entry.Tile.VisualizationSettings
+	if vs.Histogram != nil && len(vs.Histogram.DataMappings) > 0 {
+		rangeField = vs.Histogram.DataMappings[0].RangeAxis
+		valueField = vs.Histogram.DataMappings[0].ValueAxis
+	}
+	if valueField == "" {
+		_, valueField = pickCategoryValueCols(st.records)
+	}
+	if rangeField == "" && len(st.records) > 0 {
+		for _, key := range sortedKeys(st.records[0]) {
+			if _, ok := st.records[0][key].(map[string]any); ok {
+				rangeField = key
+				break
+			}
+		}
+	}
+	return rangeField, valueField
+}
+
+func dashboardHistogramHasBuckets(st *tileRenderState) bool {
+	if st == nil {
+		return false
+	}
+	_, valueField := dashboardHistogramFields(st)
+	for _, record := range st.records {
+		if _, ok := catalog.FloatValue(record[valueField]); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func dashboardRangeLabel(bounds map[string]any) string {

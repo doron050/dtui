@@ -19,21 +19,7 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 		return nil
 	}
 	vs := st.entry.Tile.VisualizationSettings
-	xField, yField := "", ""
-	if vs.DataMapping != nil {
-		xField, yField = vs.DataMapping.X, vs.DataMapping.Y
-	}
-	if xField == "" || yField == "" {
-		var fields []string
-		for _, key := range sortedKeys(st.records[0]) {
-			if _, ok := catalog.FloatValue(st.records[0][key]); ok {
-				fields = append(fields, key)
-			}
-		}
-		if len(fields) >= 2 {
-			xField, yField = fields[0], fields[1]
-		}
-	}
+	xField, yField := dashboardScatterplotFields(st)
 	if xField == "" || yField == "" {
 		return renderTableTile(st, width, maxLines, zoomed)
 	}
@@ -74,16 +60,20 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 			yLabel = vs.Axes.YAxis.Label
 		}
 	}
+	canvasH := dashboardChartCanvasHeight(maxLines-2, zoomed)
+	middleRow := canvasH / 2
+	middleValue := math.FMA(-float64(middleRow)/float64(max(1, canvasH-1)), maxY-minY, maxY)
+	maxAxisW := min(9, max(1, width-2))
+	yUnit := findUnitOverride(vs.UnitsOverrides, yField)
 	yAxisLabels := []string{
-		catalog.FormatDashboardAxisNumber(maxY, nil),
-		catalog.FormatDashboardAxisNumber((maxY+minY)/2, nil),
-		catalog.FormatDashboardAxisNumber(minY, nil),
+		dashboardCompactAxisLabel(maxY, yUnit, maxAxisW),
+		dashboardCompactAxisLabel(middleValue, yUnit, maxAxisW),
+		dashboardCompactAxisLabel(minY, yUnit, maxAxisW),
 	}
 	yAxisW := max(3, max(ansi.StringWidth(yAxisLabels[0]),
 		max(ansi.StringWidth(yAxisLabels[1]), ansi.StringWidth(yAxisLabels[2]))))
 	yAxisW = min(yAxisW, max(1, width-2))
 	canvasW := max(1, width-yAxisW-1)
-	canvasH := dashboardChartCanvasHeight(maxLines-2, zoomed)
 	canvas := make([][]string, canvasH)
 	for y := range canvas {
 		canvas[y] = make([]string, canvasW)
@@ -116,7 +106,7 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 		case rowIndex == canvasH-1:
 			label, tick = yAxisLabels[2], "┤"
 		}
-		line.WriteString(theme.Dim.Render(fmt.Sprintf("%*s%s", yAxisW, label, tick)))
+		line.WriteString(theme.Dim.Render(dashboardPadAxisLabel(label, yAxisW) + tick))
 		for _, marker := range row {
 			if marker == "" {
 				line.WriteByte(' ')
@@ -130,6 +120,29 @@ func renderScatterplotTile(st *tileRenderState, width, maxLines int, zoomed bool
 		catalog.FormatDashboardAxisNumber(minX, nil), catalog.FormatDashboardAxisNumber(maxX, nil))
 	out = append(out, theme.Dim.Render(ansi.Truncate(xAxis, width, "…")))
 	return clampLines(out, maxLines)
+}
+
+func dashboardScatterplotFields(st *tileRenderState) (string, string) {
+	if st == nil || len(st.records) == 0 {
+		return "", ""
+	}
+	vs := st.entry.Tile.VisualizationSettings
+	xField, yField := "", ""
+	if vs.DataMapping != nil {
+		xField, yField = vs.DataMapping.X, vs.DataMapping.Y
+	}
+	if xField == "" || yField == "" {
+		var fields []string
+		for _, key := range sortedKeys(st.records[0]) {
+			if _, ok := catalog.FloatValue(st.records[0][key]); ok {
+				fields = append(fields, key)
+			}
+		}
+		if len(fields) >= 2 {
+			xField, yField = fields[0], fields[1]
+		}
+	}
+	return xField, yField
 }
 
 func brailleDotBit(x, y int) uint8 {

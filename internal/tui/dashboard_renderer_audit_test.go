@@ -42,16 +42,38 @@ func TestDashboardCardBodyMaxLinesUsesLayoutHeight(t *testing.T) {
 
 func TestDashboardZoomHeightClassification(t *testing.T) {
 	seriesRecords := []map[string]any{{"values": []any{1, 2, 3}}}
-	for _, viz := range []string{
-		"lineChart", "areaChart", "barChart", "bandChart", "heatmap", "scatterplot", "histogram",
-		"singleValue", "meterBar", "gauge", "pieChart", "donutChart",
+	categoryRecords := []map[string]any{{"service": "checkout", "count": 2}}
+	for _, tc := range []struct {
+		viz      string
+		records  []map[string]any
+		settings catalog.DashboardVizSettings
+	}{
+		{viz: "lineChart", records: seriesRecords},
+		{viz: "areaChart", records: seriesRecords},
+		{viz: "barChart", records: seriesRecords},
+		{viz: "bandChart", records: seriesRecords},
+		{viz: "heatmap", records: seriesRecords},
+		{viz: "scatterplot", records: []map[string]any{{"x": 1, "y": 2}},
+			settings: catalog.DashboardVizSettings{
+				DataMapping: &catalog.DashboardDataMapping{X: "x", Y: "y"},
+			}},
+		{viz: "histogram", records: []map[string]any{{
+			"range": map[string]any{"start": "0", "end": "1"}, "count": 2,
+		}}},
+		{viz: "singleValue"},
+		{viz: "meterBar"},
+		{viz: "gauge"},
+		{viz: "pieChart", records: categoryRecords},
+		{viz: "donutChart", records: categoryRecords},
 	} {
 		state := &tileRenderState{
-			entry:   catalog.DashboardTileEntry{Tile: catalog.DashboardTile{Type: "data", Visualization: viz}},
-			records: seriesRecords,
+			entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+				Type: "data", Visualization: tc.viz, VisualizationSettings: tc.settings,
+			}},
+			records: tc.records,
 		}
 		if !dashboardZoomUsesFixedHeight(state) {
-			t.Errorf("%s should use a fixed zoom height", viz)
+			t.Errorf("%s should use a fixed zoom height", tc.viz)
 		}
 	}
 	for _, layout := range []string{"vertical", "VERTICAL"} {
@@ -60,9 +82,12 @@ func TestDashboardZoomHeightClassification(t *testing.T) {
 				Type:          "data",
 				Visualization: "categoricalBarChart",
 				VisualizationSettings: catalog.DashboardVizSettings{ChartSettings: &catalog.DashboardChartCfg{
-					CategoricalBarChartSettings: &catalog.DashboardCategoricalChartCfg{Layout: layout},
+					CategoricalBarChartSettings: &catalog.DashboardCategoricalChartCfg{
+						CategoryAxis: []string{"service"}, ValueAxis: []string{"count"}, Layout: layout,
+					},
 				}},
 			}},
+			records: categoryRecords,
 		}
 		if !dashboardZoomUsesFixedHeight(state) {
 			t.Errorf("categorical layout %q should use a fixed zoom height", layout)
@@ -101,6 +126,28 @@ func TestDashboardZoomHeightClassification(t *testing.T) {
 		}
 		if dashboardZoomUsesFixedHeight(state) {
 			t.Errorf("categorical layout %q should retain the large scrollable zoom limit", layout)
+		}
+	}
+	for _, tc := range []struct {
+		viz     string
+		records []map[string]any
+	}{
+		{viz: "lineChart", records: []map[string]any{{"service": "checkout", "value": 3}}},
+		{viz: "scatterplot", records: []map[string]any{{"service": "checkout", "value": 3}}},
+		{viz: "histogram", records: []map[string]any{{"service": "checkout"}}},
+	} {
+		state := &tileRenderState{
+			entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+				Type: "data", Visualization: tc.viz,
+			}},
+			records: tc.records,
+		}
+		if dashboardZoomUsesFixedHeight(state) {
+			t.Errorf("%s table fallback should retain the large scrollable zoom limit", tc.viz)
+		}
+		if got, want := strings.Join(renderDataTile(state, 64, 20, true), "\n"),
+			strings.Join(renderTableTile(state, 64, 20, true), "\n"); got != want {
+			t.Errorf("%s did not select its table fallback:\ngot: %q\nwant: %q", tc.viz, got, want)
 		}
 	}
 	if dashboardZoomUsesFixedHeight(&tileRenderState{
@@ -195,6 +242,23 @@ func TestDashboardGridBadgeDropsCountBeforeWarning(t *testing.T) {
 	}
 	if strings.Contains(header, "[value S 1 ⚠]") {
 		t.Fatalf("record count should be omitted before the warning: %q", header)
+	}
+}
+
+func TestDashboardGridBadgeRetainsWarningWhenItMustDegrade(t *testing.T) {
+	state := &tileRenderState{
+		entry: catalog.DashboardTileEntry{Tile: catalog.DashboardTile{
+			Type: "data", Title: "Synthetic service", Visualization: "singleValue",
+		}},
+		queryNotices: []exec.QueryNotification{{
+			Severity:         "WARNING",
+			NotificationType: "SCAN_LIMIT_GBYTES",
+		}},
+		showSegmentBadge: true,
+	}
+	badge, titleWidth := dashboardGridHeaderBadge(state, 10, "Synthetic service")
+	if !strings.Contains(badge, "⚠") {
+		t.Fatalf("degraded badge dropped its warning marker: %q (title width %d)", badge, titleWidth)
 	}
 }
 

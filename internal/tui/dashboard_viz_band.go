@@ -102,7 +102,7 @@ func renderTimeseriesBarTile(st *tileRenderState, width, maxLines int, zoomed bo
 		out = append(out, dashboardSeriesLegend(names, width))
 	}
 	if startLabel != "" {
-		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabels(startLabel, endLabel, chartW)))
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabelsForRecord(startLabel, endLabel, chartW, st.records[0])))
 	}
 	return clampLines(out, maxLines)
 }
@@ -212,9 +212,11 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 	if avg >= 0 {
 		unitSeries = avg
 	}
-	middleLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber((maxValue+minValue)/2, series[unitSeries].unit), yAxisW, "…"))
-	topLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(maxValue, series[unitSeries].unit), yAxisW, "…"))
-	bottomLabel := fmt.Sprintf("%*s", yAxisW, ansi.Truncate(catalog.FormatDashboardAxisNumber(minValue, series[unitSeries].unit), yAxisW, "…"))
+	middleRow := chartH / 2
+	middleValue := math.FMA(-float64(middleRow)/float64(max(1, chartH-1)), maxValue-minValue, maxValue)
+	middleLabel := dashboardPadAxisLabel(dashboardCompactAxisLabel(middleValue, series[unitSeries].unit, yAxisW), yAxisW)
+	topLabel := dashboardPadAxisLabel(dashboardCompactAxisLabel(maxValue, series[unitSeries].unit, yAxisW), yAxisW)
+	bottomLabel := dashboardPadAxisLabel(dashboardCompactAxisLabel(minValue, series[unitSeries].unit, yAxisW), yAxisW)
 	var out []string
 	for row := range chartH {
 		yValue := math.FMA(-float64(row)/float64(max(1, chartH-1)), maxValue-minValue, maxValue)
@@ -254,7 +256,7 @@ func renderBandChartTile(st *tileRenderState, width, maxLines int, zoomed bool) 
 		out = append(out, line.String())
 	}
 	if axisLines > 0 {
-		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabels(startLabel, endLabel, chartW)))
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", yAxisW+1)+dashboardTimeAxisLabelsForRecord(startLabel, endLabel, chartW, st.records[0])))
 	}
 	legend := series[low].name + " – " + series[high].name
 	if avg >= 0 {

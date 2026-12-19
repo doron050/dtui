@@ -18,25 +18,7 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 	if len(st.records) == 0 {
 		return []string{theme.Dim.Render("∅ no heatmap cells")}
 	}
-	vs := st.entry.Tile.VisualizationSettings
-	xField, yField, valField := "", "", ""
-	if vs.DataMapping != nil {
-		xField, yField, valField = vs.DataMapping.X, vs.DataMapping.Y, vs.DataMapping.BucketValue
-		if valField == "" {
-			valField = vs.DataMapping.Value
-		}
-	}
-	if xField == "" || yField == "" || valField == "" {
-		xField, valField = pickCategoryValueCols(st.records)
-		for _, key := range sortedKeys(st.records[0]) {
-			if key != xField && key != valField {
-				if _, ok := catalog.FloatValue(st.records[0][key]); !ok {
-					yField = key
-					break
-				}
-			}
-		}
-	}
+	xField, yField, valField := dashboardHeatmapFields(st)
 	xs, ys := []string{}, []string{}
 	xSeen, ySeen := map[string]bool{}, map[string]bool{}
 	values := map[string]float64{}
@@ -100,6 +82,44 @@ func renderHeatmapTile(st *tileRenderState, width, maxLines int, zoomed bool) []
 		out = append(out, line)
 	}
 	return clampLines(out, maxLines)
+}
+
+func dashboardHeatmapFields(st *tileRenderState) (string, string, string) {
+	if st == nil || len(st.records) == 0 {
+		return "", "", ""
+	}
+	vs := st.entry.Tile.VisualizationSettings
+	xField, yField, valField := "", "", ""
+	if vs.DataMapping != nil {
+		xField, yField, valField = vs.DataMapping.X, vs.DataMapping.Y, vs.DataMapping.BucketValue
+		if valField == "" {
+			valField = vs.DataMapping.Value
+		}
+	}
+	if xField == "" || yField == "" || valField == "" {
+		xField, valField = pickCategoryValueCols(st.records)
+		for _, key := range sortedKeys(st.records[0]) {
+			if key != xField && key != valField {
+				if _, ok := catalog.FloatValue(st.records[0][key]); !ok {
+					yField = key
+					break
+				}
+			}
+		}
+	}
+	return xField, yField, valField
+}
+
+func dashboardHeatmapHasCells(st *tileRenderState) bool {
+	xField, yField, valueField := dashboardHeatmapFields(st)
+	for _, record := range st.records {
+		x := catalog.SafeText(catalog.FormatValue(record[xField]))
+		y := catalog.SafeText(catalog.FormatValue(record[yField]))
+		if _, ok := catalog.FloatValue(record[valueField]); ok && x != "" && y != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func dashboardHeatmapLabelRow(labels []string, cellW int) string {
@@ -166,11 +186,11 @@ func renderTimeseriesHeatmap(st *tileRenderState, width, maxLines int, zoomed bo
 	shades := []string{" ", "░", "▒", "▓", "█"}
 	var out []string
 	if startLabel != "" {
-		out = append(out, theme.Dim.Render(strings.Repeat(" ", nameW+2)+dashboardTimeAxisLabels(startLabel, endLabel, cols)))
+		out = append(out, theme.Dim.Render(strings.Repeat(" ", nameW+2)+dashboardTimeAxisLabelsForRecord(startLabel, endLabel, cols, st.records[0])))
 	}
 	for _, s := range series {
 		line := " " + padRight(ansi.Truncate(s.name, nameW, "…"), nameW) + " "
-		values := resampleSeries(s.values, cols)
+		values := resampleSeriesNearestNeighbor(s.values, cols)
 		for _, value := range values {
 			if math.IsNaN(value) {
 				line += " "

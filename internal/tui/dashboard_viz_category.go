@@ -218,11 +218,35 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 	if len(fields) > 1 {
 		footerLines++
 	}
-	chartH := dashboardChartCanvasHeight(maxLines-footerLines, zoomed)
 	groupGaps := max(0, len(items)-1)
 	availableBarWidth := max(1, width-1-groupGaps)
-	barW := min(12, max(1, availableBarWidth/(len(items)*barsPerGroup)))
+	barW := max(1, availableBarWidth/(len(items)*barsPerGroup))
+	if !zoomed {
+		barW = min(12, barW)
+	}
 	groupWidth := barW * barsPerGroup
+	gapWidths := make([]int, groupGaps)
+	for i := range gapWidths {
+		gapWidths[i] = 1
+	}
+	if zoomed && len(gapWidths) > 0 {
+		extraGapWidth := max(0, width-1-groupWidth*len(items)-groupGaps)
+		for i := range gapWidths {
+			gapWidths[i] += extraGapWidth / len(gapWidths)
+			if i < extraGapWidth%len(gapWidths) {
+				gapWidths[i]++
+			}
+		}
+	}
+	annotationLines := 0
+	if zoomed && maxLines-footerLines >= 2 {
+		annotationLines = 1
+	}
+	chartH := dashboardChartCanvasHeight(maxLines-footerLines-annotationLines, zoomed)
+	plotH := chartH
+	if annotationLines > 0 {
+		chartH++
+	}
 	var out []string
 	for rowIndex := range chartH {
 		var line strings.Builder
@@ -233,14 +257,22 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 				for _, value := range item.values {
 					total += math.Max(0, value)
 				}
-				height := dashboardScaledCells(total, maxValue, chartH)
-				topRow := chartH - height
+				height := dashboardScaledCells(total, maxValue, plotH)
+				topRow := plotH - height
+				annotationRow, barStartRow := topRow-1, topRow
+				if annotationLines > 0 {
+					annotationRow, barStartRow = topRow, topRow+1
+				}
 				valueText := catalog.FormatDashboardNumber(total, findUnitOverride(vs.UnitsOverrides, fields[0]))
 				switch {
-				case rowIndex == topRow-1 && ansi.StringWidth(valueText) <= groupWidth:
+				case rowIndex == annotationRow && ansi.StringWidth(valueText) <= groupWidth:
 					line.WriteString(theme.Number.Render(dashboardCenterText(valueText, groupWidth)))
-				case rowIndex >= topRow:
-					position := float64(chartH-1-rowIndex) / float64(chartH) * maxValue
+				case rowIndex >= barStartRow:
+					plotRow := rowIndex
+					if annotationLines > 0 {
+						plotRow--
+					}
+					position := float64(plotH-1-plotRow) / float64(plotH) * maxValue
 					cumulative := 0.0
 					seriesIdx := 0
 					for j, value := range item.values {
@@ -256,13 +288,17 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 				}
 			} else {
 				for j, value := range item.values {
-					height := dashboardScaledCells(value, maxValue, chartH)
-					topRow := chartH - height
+					height := dashboardScaledCells(value, maxValue, plotH)
+					topRow := plotH - height
+					annotationRow, barStartRow := topRow-1, topRow
+					if annotationLines > 0 {
+						annotationRow, barStartRow = topRow, topRow+1
+					}
 					valueText := catalog.FormatDashboardNumber(value, findUnitOverride(vs.UnitsOverrides, fields[j]))
 					switch {
-					case rowIndex == topRow-1 && ansi.StringWidth(valueText) <= barW:
+					case rowIndex == annotationRow && ansi.StringWidth(valueText) <= barW:
 						line.WriteString(theme.Number.Render(dashboardCenterText(valueText, barW)))
-					case rowIndex >= topRow:
+					case rowIndex >= barStartRow:
 						line.WriteString(theme.SeriesAt(j).Render(strings.Repeat("█", barW)))
 					default:
 						line.WriteString(strings.Repeat(" ", barW))
@@ -270,7 +306,7 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 				}
 			}
 			if i < len(items)-1 {
-				line.WriteByte(' ')
+				line.WriteString(strings.Repeat(" ", gapWidths[i]))
 			}
 		}
 		out = append(out, line.String())
@@ -279,7 +315,15 @@ func renderCategoricalColumns(items []dashboardCategory, fields []string, cfg ca
 	for i, item := range items {
 		labels[i] = padRight(ansi.Truncate(item.label, groupWidth, "…"), groupWidth)
 	}
-	out = append(out, " "+strings.Join(labels, " "))
+	var labelLine strings.Builder
+	labelLine.WriteByte(' ')
+	for i, label := range labels {
+		labelLine.WriteString(label)
+		if i < len(items)-1 {
+			labelLine.WriteString(strings.Repeat(" ", gapWidths[i]))
+		}
+	}
+	out = append(out, labelLine.String())
 	if cfg.CategoryAxisLabel != "" {
 		out = append([]string{" " + theme.Dim.Render(catalog.SafeText(cfg.CategoryAxisLabel))}, out...)
 	}

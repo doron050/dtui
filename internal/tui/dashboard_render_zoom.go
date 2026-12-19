@@ -19,14 +19,19 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 	innerW := max(12, width-4)
 
 	titleText := dashboardTileTitle(st.entry)
-	badge := catalog.SafeText(tileVizBadge(st.entry.Tile))
-	if st.timeframeLabel != "" {
-		badge += "  ⏱ " + catalog.SafeText(st.timeframeLabel)
+	headerState := *st
+	headerState.timeframeBadge = ""
+	headerState.hasLoaded = false
+	headerContentWidth := max(1, width-1)
+	badge, titleWidth := dashboardGridHeaderBadge(&headerState, max(1, headerContentWidth-1), titleText)
+	if badge == "" {
+		titleWidth = headerContentWidth
 	}
-	if st.showSegmentBadge {
-		badge += "  S"
+	title := ansi.Truncate(titleText, max(1, titleWidth), "…")
+	hdr := " " + theme.OverlayTitle.Render(title)
+	if badge != "" {
+		hdr += "  " + theme.Badge.Render(catalog.SafeText(badge))
 	}
-	hdr := " " + theme.OverlayTitle.Render(titleText) + "  " + theme.Badge.Render(catalog.SafeText(badge))
 	var lines []string
 	lines = append(lines, hdr)
 	if st.entry.Tile.Description != "" {
@@ -36,7 +41,7 @@ func (v *dashboardView) renderZoomedTile(width, bodyH int) string {
 		lines = append(lines, dropLine)
 	}
 	lines = append(lines, theme.Rule.Render(strings.Repeat("─", width)))
-	maxLines := 200
+	maxLines := int(^uint(0) >> 1)
 	if dashboardZoomUsesFixedHeight(st) {
 		maxLines = max(1, bodyH-lipgloss.Height(strings.Join(lines, "\n")))
 	}
