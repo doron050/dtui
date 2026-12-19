@@ -19,10 +19,6 @@ import (
 // mdLinkRe strips Markdown links `[label](url)` -> `label` in table cells.
 var mdLinkRe = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 
-var dashboardDataURIImageRe = regexp.MustCompile(
-	`(?i)!\[((\\.|[^\]])*)\]\(\s*<?data:[^)\s>]*>?(\s+"[^"]*")?\s*\)`,
-)
-
 var dashboardImageAltEscaper = strings.NewReplacer(
 	"\\", "\\\\",
 	"[", "\\[",
@@ -98,15 +94,181 @@ func renderMarkdownTile(st *tileRenderState, width, maxLines int, zoomed bool) [
 }
 
 func replaceDashboardDataURIImages(markdown string) string {
-	return dashboardDataURIImageRe.ReplaceAllStringFunc(markdown, func(image string) string {
-		match := dashboardDataURIImageRe.FindStringSubmatch(image)
-		alt := strings.Join(strings.Fields(catalog.SafeText(match[1])), " ")
+	var out strings.Builder
+	for i := 0; i < len(markdown); {
+		if markdown[i] != '!' || i+1 >= len(markdown) || markdown[i+1] != '[' ||
+			dashboardMarkdownEscapedAt(markdown, i) {
+			out.WriteByte(markdown[i])
+			i++
+			continue
+		}
+		end, rawAlt, destination, ok := parseDashboardInlineImage(markdown, i)
+		if !ok {
+			out.WriteByte(markdown[i])
+			i++
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(destination), "data:") {
+			out.WriteString(markdown[i:end])
+			i = end
+			continue
+		}
+		alt := strings.Join(strings.Fields(catalog.SafeText(rawAlt)), " ")
 		if alt == "" {
-			return "[image]"
+			out.WriteString("[image]")
+			i = end
+			continue
 		}
 		alt = dashboardImageAltEscaper.Replace(alt)
-		return "[image: " + alt + "]"
-	})
+		out.WriteString("[image: " + alt + "]")
+		i = end
+	}
+	return out.String()
+}
+
+func parseDashboardInlineImage(markdown string, start int) (int, string, string, bool) {
+	if start+1 >= len(markdown) || markdown[start] != '!' || markdown[start+1] != '[' {
+		return 0, "", "", false
+	}
+	altStart := start + 2
+	depth := 1
+	var i int
+	escaped := false
+	for offset := range len(markdown) - altStart {
+		i = altStart + offset
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch markdown[i] {
+		case '\\':
+			escaped = true
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				goto altComplete
+			}
+		}
+	}
+	return 0, "", "", false
+
+altComplete:
+	if i+1 >= len(markdown) || markdown[i+1] != '(' {
+		return 0, "", "", false
+	}
+	rawAlt := markdown[altStart:i]
+	i += 2
+	for i < len(markdown) && (markdown[i] == ' ' || markdown[i] == '\t') {
+		i++
+	}
+	if i >= len(markdown) {
+		return 0, "", "", false
+	}
+
+	destinationStart := i
+	destination := ""
+	var plainStart int
+	if markdown[i] == '<' {
+		destinationStart++
+		scanStart := i + 1
+		escaped := false
+		for offset := range len(markdown) - scanStart {
+			i = scanStart + offset
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch markdown[i] {
+			case '\\':
+				escaped = true
+			case '\n', '\r':
+				return 0, "", "", false
+			case '>':
+				destination = markdown[destinationStart:i]
+				i = scanStart + offset + 1
+				goto destinationComplete
+			}
+		}
+		return 0, "", "", false
+	}
+
+	depth = 0
+	plainStart = i
+	escaped = false
+	for offset := range len(markdown) - plainStart {
+		i = plainStart + offset
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch markdown[i] {
+		case '\\':
+			escaped = true
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				goto plainDestinationComplete
+			}
+			depth--
+		case ' ', '\t', '\n', '\r':
+			goto plainDestinationComplete
+		}
+	}
+	if escaped {
+		i = len(markdown)
+	}
+plainDestinationComplete:
+	if depth != 0 {
+		return 0, "", "", false
+	}
+	destination = markdown[destinationStart:i]
+
+destinationComplete:
+	if destination == "" {
+		return 0, "", "", false
+	}
+	for i < len(markdown) && (markdown[i] == ' ' || markdown[i] == '\t') {
+		i++
+	}
+	if i < len(markdown) && (markdown[i] == '"' || markdown[i] == '\'') {
+		quote := markdown[i]
+		i++
+		for i < len(markdown) {
+			switch markdown[i] {
+			case '\\':
+				i += min(2, len(markdown)-i)
+			case '\n', '\r':
+				return 0, "", "", false
+			default:
+				if markdown[i] == quote {
+					i++
+					goto titleComplete
+				}
+				i++
+			}
+		}
+		return 0, "", "", false
+	}
+
+titleComplete:
+	for i < len(markdown) && (markdown[i] == ' ' || markdown[i] == '\t') {
+		i++
+	}
+	if i >= len(markdown) || markdown[i] != ')' {
+		return 0, "", "", false
+	}
+	return i + 1, rawAlt, destination, true
+}
+
+func dashboardMarkdownEscapedAt(markdown string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && markdown[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
 }
 
 func (v *dashboardView) drainMarkdownJobs() tea.Cmd {

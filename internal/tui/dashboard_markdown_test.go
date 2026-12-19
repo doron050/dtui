@@ -367,6 +367,71 @@ func TestDashboardDataURIImagesUseVisiblePlaceholders(t *testing.T) {
 			want: "[Image](data:image/png;base64,abc)",
 		},
 		{
+			name: "angle destination with parentheses",
+			raw:  "![a](<data:text/plain,a(b)c>)",
+			want: "[image: a]",
+		},
+		{
+			name: "balanced parentheses in plain destination",
+			raw:  "![a](data:text/plain,a(b)c)",
+			want: "[image: a]",
+		},
+		{
+			name: "single-quoted title",
+			raw:  "![a](data:image/png;base64,abc 'image title')",
+			want: "[image: a]",
+		},
+		{
+			name: "double-quoted title",
+			raw:  `![a](data:image/png;base64,abc "image title")`,
+			want: "[image: a]",
+		},
+		{
+			name: "escaped image syntax unchanged",
+			raw:  `\![a](data:image/png;base64,abc)`,
+			want: `\![a](data:image/png;base64,abc)`,
+		},
+		{
+			name: "reference image unchanged",
+			raw:  "![a][image-ref]",
+			want: "![a][image-ref]",
+		},
+		{
+			name: "incomplete inline image unchanged",
+			raw:  "![a](data:image/png;base64,abc",
+			want: "![a](data:image/png;base64,abc",
+		},
+		{
+			name: "trailing exclamation unchanged",
+			raw:  "!",
+			want: "!",
+		},
+		{
+			name: "incomplete image opener unchanged",
+			raw:  "![a](",
+			want: "![a](",
+		},
+		{
+			name: "unterminated alt unchanged",
+			raw:  "![a",
+			want: "![a",
+		},
+		{
+			name: "unterminated angle destination unchanged",
+			raw:  "![a](<data:text/plain,a(b)c)",
+			want: "![a](<data:text/plain,a(b)c)",
+		},
+		{
+			name: "unterminated title unchanged",
+			raw:  `![a](data:image/png;base64,abc "image title`,
+			want: `![a](data:image/png;base64,abc "image title`,
+		},
+		{
+			name: "trailing destination whitespace unchanged",
+			raw:  "![a](data:image/png;base64,abc ",
+			want: "![a](data:image/png;base64,abc ",
+		},
+		{
 			name: "data URI syntax inside fenced code is also replaced",
 			raw:  "```\n![Image](data:image/png;base64,abc)\n```",
 			want: "```\n[image: Image]\n```",
